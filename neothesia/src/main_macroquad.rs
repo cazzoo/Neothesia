@@ -94,14 +94,15 @@ impl MacroquadNeothesia {
     
     fn handle_event(&mut self, event: NeothesiaEvent) {
         match event {
-            NeothesiaEvent::StartSession { song, config: _ } => {
+            NeothesiaEvent::StartSession { song, config } => {
                 log::info!("🎯 EVENT: StartSession '{}'", song.file.name);
                 self.context.resume_playback_time = None;
-                self.current_scene = Box::new(PlyPlayingScene::new(song)) as Box<dyn PlyScene>;
+                self.context.session = config;
+                self.current_scene = Box::new(PlyPlayingScene::new(song, &self.context.session)) as Box<dyn PlyScene>;
             }
             NeothesiaEvent::ResumePlay(song, resume_time) => {
                 log::info!("🎯 EVENT: ResumePlay song '{}' at {:.1}s", song.file.name, resume_time);
-                self.current_scene = Box::new(PlyPlayingScene::new_resumed(song, resume_time)) as Box<dyn PlyScene>;
+                self.current_scene = Box::new(PlyPlayingScene::new_resumed(song, resume_time, &self.context.session)) as Box<dyn PlyScene>;
             }
             NeothesiaEvent::FreePlay(song) => {
                 log::info!("🎯 EVENT: FreePlay with song: {:?}", song.as_ref().map(|s| &s.file.name));
@@ -127,7 +128,7 @@ impl MacroquadNeothesia {
                 if let (Some(song), Some(resume_time)) = 
                     (self.context.resume_song.take(), self.context.resume_playback_time.take()) {
                     log::info!("🎯 EVENT: ResumeFromSettings to play at {:.1}s", resume_time);
-                    self.current_scene = Box::new(PlyPlayingScene::new_resumed(song, resume_time)) as Box<dyn PlyScene>;
+                    self.current_scene = Box::new(PlyPlayingScene::new_resumed(song, resume_time, &self.context.session)) as Box<dyn PlyScene>;
                 } else {
                     // Fallback to menu if no resume state
                     log::warn!("🎯 EVENT: ResumeFromSettings but no resume state, going to menu");

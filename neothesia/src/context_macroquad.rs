@@ -58,6 +58,9 @@ pub struct MacroquadContext {
 
     pub toast: ToastManager,
 
+    /// Mode chosen for the current play session (used for retry/resume)
+    pub session: crate::common::SessionConfig,
+
     /// Background song-folder scan started at launch
     pub library_scan: Option<crate::song_library::BackgroundScan>,
 
@@ -118,6 +121,7 @@ impl MacroquadContext {
             resume_playback_time: None,
             resume_song: None,
             toast: ToastManager::new(),
+            session: crate::common::SessionConfig::default(),
             library_scan: None,
 
             #[cfg(debug_assertions)]

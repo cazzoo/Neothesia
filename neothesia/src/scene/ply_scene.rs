@@ -138,7 +138,7 @@ impl PlyMenuScene {
                             }
                             return Some(NeothesiaEvent::StartSession {
                                 song,
-                                config: crate::common::SessionConfig::default(),
+                                config: ctx.session.clone(),
                             });
                         }
                     }
@@ -425,7 +425,7 @@ pub struct PlyPlayingScene {
 }
 
 impl PlyPlayingScene {
-    pub fn new(song: Song) -> Self {
+    pub fn new(song: Song, session: &crate::common::SessionConfig) -> Self {
         let config = Config::new();
         let range = config.piano_range();
         let keyboard_range = piano_layout::KeyboardRange::new(range.clone());
@@ -447,6 +447,10 @@ impl PlyPlayingScene {
         }
         let song_length = last_note_end + lead_in;
 
+        let playback = crate::common::PlaybackSettings::from(session);
+        let mut song = song;
+        song.config.wait_mode = playback.wait_mode;
+
         // Initialize gain from config
         let runtime_gain = config.playback_gain();
 
@@ -457,7 +461,7 @@ impl PlyPlayingScene {
             mouse_was_pressed: false,
             waterfall: None,
             playback_time: -lead_in,
-            speed_multiplier: config.speed_multiplier(),
+            speed_multiplier: playback.speed,
             runtime_gain,
             looper_active: false,
             looper_start: 0.0,
@@ -465,7 +469,7 @@ impl PlyPlayingScene {
             is_seeking: false,
             is_dragging_looper_start: false,
             is_dragging_looper_end: false,
-            wait_mode: false,
+            wait_mode: playback.wait_mode,
             waiting_for_notes: std::collections::HashSet::new(),
             song_length,
             lead_in,
@@ -476,8 +480,8 @@ impl PlyPlayingScene {
         }
     }
 
-    pub fn new_resumed(song: Song, resume_time: f32) -> Self {
-        let mut scene = Self::new(song);
+    pub fn new_resumed(song: Song, resume_time: f32, session: &crate::common::SessionConfig) -> Self {
+        let mut scene = Self::new(song, session);
         scene.playback_time = resume_time;
         scene.paused = true; // Start paused, user can unpause when ready
         scene
@@ -1214,14 +1218,12 @@ impl PlyPlayingScene {
         let mut cx = bar_x + 12.0;
 
         if mx >= cx && mx <= cx + btn_h && my >= btn_y && my <= btn_y + btn_h {
-            let current_speed = ctx.config.speed_multiplier();
-            ctx.config.set_speed_multiplier(current_speed - 0.1);
+            self.speed_multiplier = (self.speed_multiplier - 0.1).max(0.0);
             return None;
         }
 
         if mx >= cx + 62.0 && mx <= cx + 62.0 + btn_h && my >= btn_y && my <= btn_y + btn_h {
-            let current_speed = ctx.config.speed_multiplier();
-            ctx.config.set_speed_multiplier(current_speed + 0.1);
+            self.speed_multiplier = (self.speed_multiplier + 0.1).max(0.0);
             return None;
         }
 
@@ -1669,12 +1671,10 @@ impl PlyPlayingScene {
         let speed_x = start_x;
 
         if mx >= speed_x + 50.0 && mx <= speed_x + 85.0 && my >= 3.0 && my <= 27.0 {
-            ctx.config
-                .set_speed_multiplier(ctx.config.speed_multiplier() - 0.1);
+            self.speed_multiplier = (self.speed_multiplier - 0.1).max(0.0);
         }
         if mx >= speed_x + 135.0 && mx <= speed_x + 170.0 && my >= 3.0 && my <= 27.0 {
-            ctx.config
-                .set_speed_multiplier(ctx.config.speed_multiplier() + 0.1);
+            self.speed_multiplier = (self.speed_multiplier + 0.1).max(0.0);
         }
 
         // ── Gain controls ──
@@ -1816,14 +1816,11 @@ impl PlyScene for PlyPlayingScene {
 
         // Arrow keys: speed adjustment
         if is_key_pressed(KeyCode::Up) {
-            ctx.config
-                .set_speed_multiplier(ctx.config.speed_multiplier() + 0.1);
+            self.speed_multiplier = (self.speed_multiplier + 0.1).max(0.0);
         }
         if is_key_pressed(KeyCode::Down) {
-            ctx.config
-                .set_speed_multiplier(ctx.config.speed_multiplier() - 0.1);
+            self.speed_multiplier = (self.speed_multiplier - 0.1).max(0.0);
         }
-        self.speed_multiplier = ctx.config.speed_multiplier();
 
         // ── Close button click handling ──
         if mouse_just_pressed {
@@ -1850,7 +1847,7 @@ impl PlyScene for PlyPlayingScene {
 
         // ── Playback advancement ──
         if !self.paused && !self.is_seeking {
-            let speed = ctx.config.speed_multiplier();
+            let speed = self.speed_multiplier;
 
             // Wait mode: don't advance if we're waiting for notes
             let blocked_by_wait = if self.wait_mode {
@@ -2651,7 +2648,7 @@ impl PlyScoreScene {
 }
 
 impl PlyScene for PlyScoreScene {
-    fn update(&mut self, _ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
+    fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
         use macroquad::prelude::*;
 
         // Keyboard shortcuts
@@ -2662,7 +2659,7 @@ impl PlyScene for PlyScoreScene {
         if is_key_pressed(KeyCode::R) {
             return Some(NeothesiaEvent::StartSession {
                 song: self.song.clone(),
-                config: crate::common::SessionConfig::default(),
+                config: ctx.session.clone(),
             });
         }
 
@@ -2687,7 +2684,7 @@ impl PlyScene for PlyScoreScene {
             if Self::is_mouse_in_rect(right_x, btn_y, right_col_w, btn_h) {
                 return Some(NeothesiaEvent::StartSession {
                     song: self.song.clone(),
-                    config: crate::common::SessionConfig::default(),
+                    config: ctx.session.clone(),
                 });
             }
 
@@ -2702,7 +2699,7 @@ impl PlyScene for PlyScoreScene {
             if Self::is_mouse_in_rect(right_x, replay_y, right_col_w, 40.0) {
                 return Some(NeothesiaEvent::StartSession {
                     song: self.song.clone(),
-                    config: crate::common::SessionConfig::default(),
+                    config: ctx.session.clone(),
                 });
             }
         }
