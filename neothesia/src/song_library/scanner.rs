@@ -29,11 +29,15 @@ impl SongScanner {
     pub fn scan_directories(&self, directories: &[PathBuf]) -> Vec<PathBuf> {
         let mut midi_files = Vec::new();
         let mut seen = HashSet::new();
+        let mut visited_dirs = HashSet::new();
 
         for dir in directories {
             if let Ok(entries) = std::fs::read_dir(dir) {
+                if let Ok(c) = std::fs::canonicalize(dir) {
+                    visited_dirs.insert(c);
+                }
                 for entry in entries.flatten() {
-                    self.scan_entry(&entry.path(), &mut midi_files, &mut seen);
+                    self.scan_entry(&entry.path(), &mut midi_files, &mut seen, &mut visited_dirs);
                 }
             }
         }
@@ -46,11 +50,20 @@ impl SongScanner {
         path: &std::path::Path,
         midi_files: &mut Vec<PathBuf>,
         seen: &mut HashSet<PathBuf>,
+        visited_dirs: &mut HashSet<PathBuf>,
     ) {
         if path.is_dir() {
+            // Enter each real directory once so symlink cycles terminate.
+            let canonical = match std::fs::canonicalize(path) {
+                Ok(c) => c,
+                Err(_) => return,
+            };
+            if !visited_dirs.insert(canonical) {
+                return;
+            }
             if let Ok(entries) = std::fs::read_dir(path) {
                 for entry in entries.flatten() {
-                    self.scan_entry(&entry.path(), midi_files, seen);
+                    self.scan_entry(&entry.path(), midi_files, seen, visited_dirs);
                 }
             }
         } else if path.is_file() {
@@ -162,6 +175,16 @@ mod tests {
             d.path().to_path_buf(),
         ];
         SongScanner::new().index_directories(&dirs, &repo, None);
+        assert_eq!(repo.song_count().unwrap(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_cycle_terminates() {
+        let (_db, repo) = repo();
+        let d = song_dir_with_valid();
+        std::os::unix::fs::symlink(d.path(), d.path().join("loop")).unwrap();
+        SongScanner::new().index_directories(&[d.path().to_path_buf()], &repo, None);
         assert_eq!(repo.song_count().unwrap(), 1);
     }
 }
