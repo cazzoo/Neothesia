@@ -1,11 +1,11 @@
-pub struct UnifiedInputManager {
+pub struct FocusList {
     elements: Vec<FocusableElement>,
     focused_id: Option<String>,
     mouse_priority: bool,
     keyboard_priority: bool,
 }
 
-impl UnifiedInputManager {
+impl FocusList {
     pub fn new() -> Self {
         Self {
             elements: Vec::new(),
@@ -18,12 +18,6 @@ impl UnifiedInputManager {
     pub fn focus(&mut self) -> &mut Self {
         self
     }
-
-    pub fn priority(&mut self) -> &mut Self {
-        self
-    }
-
-    pub fn set_cursor_visibility_callback(&mut self, _callback: Box<dyn Fn(bool)>) {}
 
     pub fn register_element(&mut self, element: FocusableElement) {
         self.elements.push(element);
@@ -46,10 +40,6 @@ impl UnifiedInputManager {
     pub fn focused_element(&mut self) -> Option<&mut FocusableElement> {
         let focused_id = self.focused_id.clone()?;
         self.elements.iter_mut().find(|e| e.id == *focused_id)
-    }
-
-    pub fn get_priority(&self) -> InputPriority {
-        InputPriority::None
     }
 
     pub fn has_mouse_priority(&self) -> bool {
@@ -120,11 +110,4 @@ pub enum ElementType {
     Spinner,
     Slider,
     Picker,
-}
-
-#[derive(PartialEq)]
-pub enum InputPriority {
-    None,
-    Mouse,
-    Keyboard,
 }

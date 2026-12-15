@@ -4,7 +4,6 @@ members = [
   "neothesia",
   "neothesia-ai",
   "neothesia-core",
-  "neothesia-image",
   "midi-file",
   "midi-io",
 ]
@@ -17,7 +16,6 @@ edition = "2024"
 
 [workspace.dependencies]
 neothesia-core = { path = "./neothesia-core" }
-neothesia-image = { path = "./neothesia-image" }
 midi-file = { path = "./midi-file" }
 midi-io = { path = "./midi-io" }
 piano-layout = { path = "./piano-layout" }

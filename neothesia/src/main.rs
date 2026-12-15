@@ -3,9 +3,6 @@
 mod midi_input_macroquad;
 mod common;
 mod context_macroquad;
-mod icons;
-mod input_manager;
-mod input_stubs;
 mod output_manager;
 mod scene;
 mod song;

@@ -14,7 +14,7 @@ use crate::{
 };
 use std::time::Duration;
 
-use crate::input_stubs::{ElementType, FocusableElement, InputPriority, UnifiedInputManager};
+use crate::scene::focus::{ElementType, FocusableElement, FocusList};
 use crate::render::ply::PianoKeyboardRenderer;
 use crate::ui::components::{Header, NavItem};
 use crate::virtual_resolution::{vh, vmouse, vw};
@@ -59,24 +59,12 @@ pub trait PlyScene {
 /// PLY Menu Scene
 pub struct PlyMenuScene {
     song: Option<Song>,
-    input_manager: UnifiedInputManager,
+    input_manager: FocusList,
 }
 
 impl PlyMenuScene {
     pub fn new(song: Option<Song>) -> Self {
-        let mut input_manager = UnifiedInputManager::new();
-
-        // Initialize cursor visibility callback
-        input_manager
-            .focus()
-            .priority()
-            .set_cursor_visibility_callback(Box::new(|visible| {
-                if visible {
-                    macroquad::input::show_mouse(true);
-                } else {
-                    macroquad::input::show_mouse(false);
-                }
-            }));
+        let mut input_manager = FocusList::new();
 
         // Register menu options as focusable elements
         // Options: Play Song (only if song), Free Play, Song Library, Settings, Exit
@@ -128,7 +116,7 @@ impl PlyMenuScene {
 impl PlyMenuScene {
     /// Get the index of the currently focused option
     fn focused_index(&self) -> Option<usize> {
-        // Use the immutable accessor from UnifiedInputManager
+        // Use the immutable accessor from FocusList
         self.input_manager.focused_index()
     }
 
@@ -189,7 +177,6 @@ impl PlyScene for PlyMenuScene {
             // Set keyboard priority when using arrow keys
             self.input_manager
                 .focus()
-                .priority()
                 .set_keyboard_priority();
             self.input_manager.focus().focus_previous();
         }
@@ -198,7 +185,6 @@ impl PlyScene for PlyMenuScene {
             // Set keyboard priority when using arrow keys
             self.input_manager
                 .focus()
-                .priority()
                 .set_keyboard_priority();
             self.input_manager.focus().focus_next();
         }
@@ -207,7 +193,6 @@ impl PlyScene for PlyMenuScene {
             // Set keyboard priority when activating
             self.input_manager
                 .focus()
-                .priority()
                 .set_keyboard_priority();
             return self.activate_focused(ctx);
         }
@@ -222,7 +207,6 @@ impl PlyScene for PlyMenuScene {
         // Update mouse position in unified input manager
         self.input_manager
             .focus()
-            .priority()
             .update_mouse_position(mouse_x, mouse_y);
 
         let screen_w = vw();
@@ -239,7 +223,7 @@ impl PlyScene for PlyMenuScene {
         let has_song = self.song.is_some();
 
         // Check if mouse is over any menu option - update focus based on input priority
-        if self.input_manager.focus().priority().has_mouse_priority() {
+        if self.input_manager.focus().has_mouse_priority() {
             if mouse_x >= menu_start_x && mouse_x <= menu_start_x + 200.0 {
                 // Get menu option IDs based on whether song is loaded
                 let option_ids: Vec<&str> = if has_song {
@@ -335,7 +319,6 @@ impl PlyScene for PlyMenuScene {
         let has_keyboard_priority = self
             .input_manager
             .focus()
-            .priority()
             .has_keyboard_priority();
 
         let start_y = center_y;
@@ -371,334 +354,6 @@ impl PlyScene for PlyMenuScene {
             screen_h - 50.0,
             14.0,
             Color::from_rgba(100, 100, 100, 255),
-        );
-    }
-}
-
-/// PLY Song Library Scene
-pub struct PlySongLibraryScene {
-    song: Option<Song>,
-    songs: Vec<crate::song_library::SongEntry>,
-    scroll_offset: f32,
-    selected_song_index: Option<usize>,
-    hovered_song_index: Option<usize>,
-}
-
-impl PlySongLibraryScene {
-    pub fn new(song: Option<Song>) -> Self {
-        Self {
-            song,
-            songs: Vec::new(),
-            scroll_offset: 0.0,
-            selected_song_index: None,
-            hovered_song_index: None,
-        }
-    }
-
-    pub fn load_songs(&mut self, ctx: &mut MacroquadContext) {
-        use crate::song_library::{FilterState, SortPreference};
-        if let Ok(entries) = ctx
-            .song_library_db
-            .list_songs(&SortPreference::default(), &FilterState::default())
-        {
-            self.songs = entries;
-            log::info!("🎯 PLY SONG LIBRARY: Loaded {} songs", self.songs.len());
-        }
-    }
-}
-
-impl PlyScene for PlySongLibraryScene {
-    fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
-        use macroquad::prelude::*;
-
-        // Load songs on first update if empty
-        if self.songs.is_empty() {
-            self.load_songs(ctx);
-        }
-
-        // Handle keyboard input
-        if is_key_pressed(KeyCode::Escape) {
-            return Some(NeothesiaEvent::MainMenu(self.song.take()));
-        }
-
-        // Handle scroll
-        let mouse_wheel = mouse_wheel();
-        if mouse_wheel.1 != 0.0 {
-            self.scroll_offset = (self.scroll_offset - mouse_wheel.1 * 20.0).max(0.0);
-        }
-
-        // Handle mouse clicks
-        if is_mouse_button_pressed(MouseButton::Left) {
-            let (mouse_x, mouse_y) = vmouse();
-            let screen_w = vw();
-            let screen_h = vh();
-
-            // Check back button
-            let back_btn_x = 10.0;
-            let back_btn_y = screen_h - 50.0;
-            let back_btn_w = 80.0;
-            let back_btn_h = 40.0;
-
-            if mouse_x >= back_btn_x
-                && mouse_x <= back_btn_x + back_btn_w
-                && mouse_y >= back_btn_y
-                && mouse_y <= back_btn_y + back_btn_h
-            {
-                return Some(NeothesiaEvent::MainMenu(self.song.take()));
-            }
-
-            // Check song cards
-            if let Some(idx) = self.hovered_song_index {
-                if let Some(entry) = self.songs.get(idx) {
-                    log::info!(
-                        "🎯 PLY SONG LIBRARY: Loading song '{}' (id={})",
-                        entry.name,
-                        entry.id
-                    );
-                    log::info!("🎯 PLY SONG LIBRARY: File path: {:?}", entry.file_path);
-
-                    // FIX: Load the selected song from the file path
-                    match midi_file::MidiFile::new(&entry.file_path) {
-                        Ok(midi_file) => {
-                            let mut song = Song::new(midi_file);
-                            song.song_id = Some(entry.id);
-                            log::info!(
-                                "✅ PLY SONG LIBRARY: Successfully loaded song '{}' from file",
-                                song.file.name
-                            );
-                            return Some(NeothesiaEvent::MainMenu(Some(song)));
-                        }
-                        Err(e) => {
-                            log::error!(
-                                "❌ PLY SONG LIBRARY: Failed to load song from {:?}: {}",
-                                entry.file_path,
-                                e
-                            );
-                            // Return to main menu with the old song if loading fails
-                            return Some(NeothesiaEvent::MainMenu(self.song.take()));
-                        }
-                    }
-                }
-            }
-        }
-
-        // Update hover state
-        let (mouse_x, mouse_y) = vmouse();
-        let screen_w = vw();
-        let screen_h = vh();
-        let margin_top = 60.0;
-        let card_w = 280.0;
-        let card_h = 160.0;
-        let gap = 12.0;
-        let columns = ((screen_w - 40.0) / (card_w + gap)).floor().max(1.0) as usize;
-
-        self.hovered_song_index = None;
-        for (idx, _entry) in self.songs.iter().enumerate() {
-            let row = idx / columns;
-            let col = idx % columns;
-            let card_x = 20.0 + col as f32 * (card_w + gap);
-            let card_y = margin_top + row as f32 * (card_h + gap) - self.scroll_offset;
-
-            if mouse_x >= card_x
-                && mouse_x <= card_x + card_w
-                && mouse_y >= card_y
-                && mouse_y <= card_y + card_h
-            {
-                self.hovered_song_index = Some(idx);
-                break;
-            }
-        }
-
-        None
-    }
-
-    fn render(&mut self, ctx: &mut MacroquadContext) {
-        use macroquad::prelude::*;
-
-        clear_background(Color::from_rgba(25, 25, 30, 255));
-
-        let screen_w = vw();
-        let screen_h = vh();
-
-        // Draw title with headline font
-        let title = format!("Song Library - {} songs", self.songs.len());
-        crate::scene::ply_fonts::draw_headline(
-            &title,
-            screen_w / 2.0 - 100.0,
-            20.0,
-            24.0,
-            Color::from_rgba(255, 255, 255, 255),
-        );
-
-        // Draw song cards
-        let margin_top = 60.0;
-        let card_w = 280.0;
-        let card_h = 160.0;
-        let gap = 12.0;
-        let columns = ((screen_w - 40.0) / (card_w + gap)).floor().max(1.0) as usize;
-
-        for (idx, entry) in self.songs.iter().enumerate() {
-            let row = idx / columns;
-            let col = idx % columns;
-            let card_x = 20.0 + col as f32 * (card_w + gap);
-            let card_y = margin_top + row as f32 * (card_h + gap) - self.scroll_offset;
-
-            // Skip if outside visible area
-            if card_y + card_h < 0.0 || card_y > screen_h - 60.0 {
-                continue;
-            }
-
-            let is_hovered = self.hovered_song_index == Some(idx);
-
-            // Draw card background
-            let bg_color = if is_hovered {
-                Color::from_rgba(60, 55, 70, 255)
-            } else {
-                Color::from_rgba(37, 35, 42, 255)
-            };
-            draw_rectangle(card_x, card_y, card_w, card_h, bg_color);
-
-            // Draw card border
-            let border_color = if is_hovered {
-                Color::from_rgba(160, 81, 255, 255)
-            } else {
-                Color::from_rgba(80, 80, 80, 255)
-            };
-            draw_rectangle_lines(card_x, card_y, card_w, card_h, 2.0, border_color);
-
-            // Draw song name with headline font
-            crate::scene::ply_fonts::draw_headline(
-                &entry.name,
-                card_x + 12.0,
-                card_y + 20.0,
-                16.0,
-                Color::from_rgba(255, 255, 255, 255),
-            );
-
-            // Draw difficulty with body font
-            let difficulty = crate::song_library::difficulty_label(entry.difficulty);
-            let diff_color = match entry.difficulty {
-                1..=3 => Color::from_rgba(80, 180, 112, 255),
-                4..=7 => Color::from_rgba(180, 168, 80, 255),
-                8..=10 => Color::from_rgba(180, 80, 80, 255),
-                _ => Color::from_rgba(150, 150, 150, 255),
-            };
-            crate::scene::ply_fonts::draw_body(
-                &format!("Difficulty: {}", difficulty),
-                card_x + 12.0,
-                card_y + 45.0,
-                14.0,
-                diff_color,
-            );
-
-            // Draw play count with body font
-            let play_text = if entry.play_count == 0 {
-                "Never played".to_string()
-            } else {
-                format!("Played {} times", entry.play_count)
-            };
-            crate::scene::ply_fonts::draw_body(
-                &play_text,
-                card_x + 12.0,
-                card_y + 65.0,
-                12.0,
-                Color::from_rgba(150, 150, 150, 255),
-            );
-
-            // Draw scores with body font
-            let mut y_offset = 85.0;
-            if let Some(score) = entry.last_score {
-                crate::scene::ply_fonts::draw_body(
-                    &format!("Last Score: {:.0}%", score),
-                    card_x + 12.0,
-                    card_y + y_offset,
-                    12.0,
-                    Color::from_rgba(150, 150, 150, 255),
-                );
-                y_offset += 18.0;
-            }
-
-            if let Some(best) = entry.best_score {
-                crate::scene::ply_fonts::draw_body(
-                    &format!("Best Score: {:.0}%", best),
-                    card_x + 12.0,
-                    card_y + y_offset,
-                    12.0,
-                    Color::from_rgba(150, 200, 150, 255),
-                );
-            }
-
-            // Draw click instruction with body font
-            if is_hovered {
-                crate::scene::ply_fonts::draw_body(
-                    "Click to load",
-                    card_x + card_w - 90.0,
-                    card_y + card_h - 15.0,
-                    12.0,
-                    Color::from_rgba(160, 81, 255, 255),
-                );
-            }
-        }
-
-        // Draw bottom bar
-        let bar_y = screen_h - 60.0;
-        draw_rectangle(
-            0.0,
-            bar_y,
-            screen_w,
-            60.0,
-            Color::from_rgba(37, 35, 42, 255),
-        );
-
-        // Draw back button
-        let back_btn_x = 10.0;
-        let back_btn_y = bar_y + 10.0;
-        let back_btn_w = 80.0;
-        let back_btn_h = 40.0;
-
-        let (mouse_x, mouse_y) = vmouse();
-        let back_hovered = mouse_x >= back_btn_x
-            && mouse_x <= back_btn_x + back_btn_w
-            && mouse_y >= back_btn_y
-            && mouse_y <= back_btn_y + back_btn_h;
-
-        let back_bg_color = if back_hovered {
-            Color::from_rgba(160, 81, 255, 255)
-        } else {
-            Color::from_rgba(74, 68, 88, 255)
-        };
-        draw_rectangle(
-            back_btn_x,
-            back_btn_y,
-            back_btn_w,
-            back_btn_h,
-            back_bg_color,
-        );
-        draw_rectangle_lines(
-            back_btn_x,
-            back_btn_y,
-            back_btn_w,
-            back_btn_h,
-            1.0,
-            Color::from_rgba(100, 100, 100, 255),
-        );
-
-        // Draw back button with headline font
-        crate::scene::ply_fonts::draw_headline(
-            "← Back",
-            back_btn_x + 20.0,
-            back_btn_y + 25.0,
-            14.0,
-            Color::from_rgba(255, 255, 255, 255),
-        );
-
-        // Draw instructions with body font
-        crate::scene::ply_fonts::draw_body(
-            "Click a song to load it • ESC: Back to menu",
-            screen_w / 2.0 - 180.0,
-            bar_y + 25.0,
-            14.0,
-            Color::from_rgba(150, 150, 150, 255),
         );
     }
 }

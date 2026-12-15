@@ -18,7 +18,6 @@ pollster.workspace = true
 log.workspace = true
 env_logger.workspace = true
 neothesia-core.workspace = true
-neothesia-image.workspace = true
 midi-file.workspace = true
 midi-io.workspace = true
 ply-engine.workspace = true
