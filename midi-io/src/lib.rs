@@ -114,8 +114,13 @@ impl MidiInputManager {
         self.inputs().into_iter().map(|p| p.0).collect()
     }
 
-    /// Connect to the first port called `name`; all messages (including SysEx) go to `callback`.
-    pub fn connect_input_raw<F>(name: &str, mut callback: F) -> Result<MidiInputConnection, String>
+    /// Connect to the `occurrence`-th (0-based) port called `name` in the current listing;
+    /// all messages (including SysEx) go to `callback`.
+    pub fn connect_input_raw<F>(
+        name: &str,
+        occurrence: usize,
+        mut callback: F,
+    ) -> Result<MidiInputConnection, String>
     where
         F: FnMut(&[u8]) + Send + 'static,
     {
@@ -124,8 +129,9 @@ impl MidiInputManager {
         let port = input
             .ports()
             .into_iter()
-            .find(|info| input.port_name(info).ok().as_deref() == Some(name))
-            .ok_or_else(|| format!("port not found: {name}"))?;
+            .filter(|info| input.port_name(info).ok().as_deref() == Some(name))
+            .nth(occurrence)
+            .ok_or_else(|| format!("port not found: {name} (#{occurrence})"))?;
         input
             .connect(&port, "MidiIo-in-conn", move |_, data, _| callback(data), ())
             .map(MidiInputConnection)

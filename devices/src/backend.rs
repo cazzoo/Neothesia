@@ -7,10 +7,12 @@ pub trait PortHandle: Send {}
 
 pub trait PortBackend {
     fn list_inputs(&mut self) -> Vec<String>;
-    /// Opens `port_name`; raw MIDI byte messages go to `sink` tagged with `id`.
+    /// Opens the `occurrence`-th (0-based) physical port called `port_name` in the current
+    /// listing; raw MIDI byte messages go to `sink` tagged with `id`.
     fn open(
         &mut self,
         port_name: &str,
+        occurrence: usize,
         id: DeviceId,
         sink: Sender<(DeviceId, Vec<u8>)>,
     ) -> Result<Box<dyn PortHandle>, String>;
@@ -34,10 +36,11 @@ impl PortBackend for MidirBackend {
     fn open(
         &mut self,
         port_name: &str,
+        occurrence: usize,
         id: DeviceId,
         sink: Sender<(DeviceId, Vec<u8>)>,
     ) -> Result<Box<dyn PortHandle>, String> {
-        let conn = MidiInputManager::connect_input_raw(port_name, move |data| {
+        let conn = MidiInputManager::connect_input_raw(port_name, occurrence, move |data| {
             let _ = sink.send((id.clone(), data.to_vec()));
         })?;
         Ok(Box::new(MidirHandle(conn)))

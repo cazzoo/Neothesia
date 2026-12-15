@@ -23,7 +23,7 @@ pub struct DeviceManager<B: PortBackend> {
     last_scan: Option<Instant>,
     last_ports: Vec<String>,
     /// id -> port name for the latest listing
-    present: Vec<(DeviceId, String)>,
+    present: Vec<(DeviceId, String, usize)>,
     known: HashMap<DeviceId, DeviceInfo>,
     open: HashMap<DeviceId, OpenPort>,
     failed: HashSet<DeviceId>,
@@ -81,15 +81,16 @@ impl<B: PortBackend> DeviceManager<B> {
         for name in &ports {
             let c = counts.entry(name.as_str()).or_insert(0);
             *c += 1;
+            let occurrence = *c - 1;
             let id = if *c == 1 {
                 DeviceId(name.clone())
             } else {
                 DeviceId(format!("{name} #{c}"))
             };
-            present.push((id, name.clone()));
+            present.push((id, name.clone(), occurrence));
         }
 
-        for (id, name) in &present {
+        for (id, name, _) in &present {
             let (kind, capabilities) = classify(name);
             self.known.insert(
                 id.clone(),
@@ -116,7 +117,7 @@ impl<B: PortBackend> DeviceManager<B> {
             .open
             .keys()
             .filter(|id| {
-                let here = self.present.iter().any(|(p, _)| p == *id);
+                let here = self.present.iter().any(|(p, _, _)| p == *id);
                 let enabled = self.settings.get(*id).is_none_or(|s| s.enabled);
                 !here || !enabled
             })
@@ -139,13 +140,14 @@ impl<B: PortBackend> DeviceManager<B> {
         }
 
         // Open what should be open.
-        let candidates: Vec<(DeviceId, String)> = self.present.clone();
-        for (id, name) in candidates {
+        let candidates: Vec<(DeviceId, String, usize)> = self.present.clone();
+        for (id, name, occurrence) in candidates {
             let enabled = self.settings.get(&id).is_some_and(|s| s.enabled);
             if !enabled || self.open.contains_key(&id) || self.failed.contains(&id) {
                 continue;
             }
-            match self.backend.open(&name, id.clone(), self.tx.clone()) {
+            match self.backend
+                .open(&name, occurrence, id.clone(), self.tx.clone()) {
                 Ok(handle) => {
                     self.open.insert(
                         id.clone(),
@@ -213,11 +215,11 @@ impl<B: PortBackend> DeviceManager<B> {
         let mut out: Vec<_> = self
             .present
             .iter()
-            .map(|(id, _)| id.clone())
+            .map(|(id, _, _)| id.clone())
             .chain(
                 self.settings
                     .keys()
-                    .filter(|id| !self.present.iter().any(|(p, _)| p == *id))
+                    .filter(|id| !self.present.iter().any(|(p, _, _)| p == *id))
                     .cloned(),
             )
             .map(|id| {
@@ -362,6 +364,25 @@ mod tests {
         assert!(matches!(&ev[0], DeviceEvent::Connected(i) if i.id == id("USB MIDI")));
         assert!(matches!(&ev[1], DeviceEvent::Connected(i) if i.id == id("USB MIDI #2")
             && i.name == "USB MIDI"));
+    }
+
+    #[test]
+    fn duplicate_names_bind_distinct_physical_ports() {
+        let (mut m, fake) = mgr(&["USB MIDI", "USB MIDI"]);
+        let t0 = Instant::now();
+        m.poll(t0);
+        fake.send_physical(1, &[0x90, 60, 100]);
+        let (key, vel) = note(60, 100);
+        assert_eq!(
+            m.poll(t0),
+            vec![midi("USB MIDI #2", 0, MidiMessage::NoteOn { key, vel })]
+        );
+        fake.send_physical(0, &[0x90, 61, 100]);
+        let (key, vel) = note(61, 100);
+        assert_eq!(
+            m.poll(t0),
+            vec![midi("USB MIDI", 0, MidiMessage::NoteOn { key, vel })]
+        );
     }
 
     #[test]
