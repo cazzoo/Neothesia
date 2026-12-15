@@ -1,6 +1,6 @@
 use crate::{
     DeviceEvent, DeviceId, DeviceInfo, DeviceSettings, PortBackend, PortHandle, classify,
-    default_settings,
+    default_settings, normalize_port_name,
 };
 use midi_file::midly::{self, MidiMessage, live::LiveEvent, num::u7};
 use std::{
@@ -29,7 +29,7 @@ pub struct DeviceManager<B: PortBackend> {
     known: HashMap<DeviceId, DeviceInfo>,
     open: HashMap<DeviceId, OpenPort>,
     failed: HashSet<DeviceId>,
-    group_counts: HashMap<String, usize>,
+    group_counts: HashMap<String, Vec<String>>,
     /// Groups whose size changed since the last reconcile: all their devices restart.
     restart_groups: HashSet<String>,
     tx: Sender<(DeviceId, Vec<u8>)>,
@@ -83,27 +83,34 @@ impl<B: PortBackend> DeviceManager<B> {
         }
         self.failed.clear();
 
-        let mut counts: HashMap<&str, usize> = HashMap::new();
+        // Group by normalised name (ALSA client:port suffix stripped) for ids; the raw name
+        // plus its occurrence among identical raw names addresses the physical port.
+        let mut groups: HashMap<String, Vec<String>> = HashMap::new();
+        let mut raw_counts: HashMap<&str, usize> = HashMap::new();
         let mut present = Vec::new();
-        for name in &ports {
-            let c = counts.entry(name.as_str()).or_insert(0);
-            *c += 1;
-            let occurrence = *c - 1;
-            let id = if *c == 1 {
-                DeviceId(name.clone())
+        for raw in &ports {
+            let base = normalize_port_name(raw);
+            let group = groups.entry(base.to_string()).or_default();
+            group.push(raw.clone());
+            let n = group.len();
+            let id = if n == 1 {
+                DeviceId(base.to_string())
             } else {
-                DeviceId(format!("{name} #{c}"))
+                DeviceId(format!("{base} #{n}"))
             };
-            present.push((id, name.clone(), occurrence));
+            let c = raw_counts.entry(raw.as_str()).or_insert(0);
+            present.push((id, raw.clone(), *c));
+            *c += 1;
         }
 
         for (id, name, _) in &present {
-            let (kind, capabilities) = classify(name);
+            let base = normalize_port_name(name);
+            let (kind, capabilities) = classify(base);
             self.known.insert(
                 id.clone(),
                 DeviceInfo {
                     id: id.clone(),
-                    name: name.clone(),
+                    name: base.to_string(),
                     kind,
                     capabilities,
                 },
@@ -116,14 +123,13 @@ impl<B: PortBackend> DeviceManager<B> {
 
         // Ids shift when a group changes size, so every open device of a changed group is
         // closed and reopened fresh.
-        let new_counts: HashMap<String, usize> =
-            counts.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        // (A changed raw-name list, e.g. a new ALSA client number, also invalidates handles.)
         for (group, old) in &self.group_counts {
-            if new_counts.get(group) != Some(old) {
+            if groups.get(group) != Some(old) {
                 self.restart_groups.insert(group.clone());
             }
         }
-        self.group_counts = new_counts;
+        self.group_counts = groups;
 
         self.present = present;
         self.last_ports = ports;
@@ -165,15 +171,17 @@ impl<B: PortBackend> DeviceManager<B> {
             if !enabled || self.open.contains_key(&id) || self.failed.contains(&id) {
                 continue;
             }
-            match self.backend
-                .open(&name, occurrence, id.clone(), self.tx.clone()) {
+            match self
+                .backend
+                .open(&name, occurrence, id.clone(), self.tx.clone())
+            {
                 Ok(handle) => {
                     self.open.insert(
                         id.clone(),
                         OpenPort {
                             _handle: handle,
                             held: Vec::new(),
-                            group: name.clone(),
+                            group: normalize_port_name(&name).to_string(),
                         },
                     );
                     events.push(DeviceEvent::Connected(self.known[&id].clone()));
@@ -382,8 +390,10 @@ mod tests {
         let (mut m, _f) = mgr(&["USB MIDI", "USB MIDI"]);
         let ev = m.poll(Instant::now());
         assert!(matches!(&ev[0], DeviceEvent::Connected(i) if i.id == id("USB MIDI")));
-        assert!(matches!(&ev[1], DeviceEvent::Connected(i) if i.id == id("USB MIDI #2")
-            && i.name == "USB MIDI"));
+        assert!(
+            matches!(&ev[1], DeviceEvent::Connected(i) if i.id == id("USB MIDI #2")
+            && i.name == "USB MIDI")
+        );
     }
 
     #[test]
@@ -432,6 +442,48 @@ mod tests {
             m.poll(t0 + Duration::from_secs(1)),
             vec![midi("X", 0, MidiMessage::NoteOn { key, vel })]
         );
+    }
+
+    #[test]
+    fn alsa_suffix_is_stripped_from_ids() {
+        assert_eq!(
+            normalize_port_name("Yamaha P-125:Yamaha P-125 MIDI 1 20:0"),
+            "Yamaha P-125:Yamaha P-125 MIDI 1"
+        );
+        assert_eq!(normalize_port_name("Plain Name"), "Plain Name");
+        assert_eq!(normalize_port_name("Port 1"), "Port 1");
+        assert_eq!(normalize_port_name("Foo 20:x"), "Foo 20:x");
+        let a = "Yamaha P-125:Yamaha P-125 MIDI 1 20:0";
+        let b = "Yamaha P-125:Yamaha P-125 MIDI 1 28:0";
+        let (mut m, fake) = mgr(&[a]);
+        let t0 = Instant::now();
+        let ev = m.poll(t0);
+        let want = id("Yamaha P-125:Yamaha P-125 MIDI 1");
+        assert!(matches!(&ev[..], [DeviceEvent::Connected(i)] if i.id == want && i.name == want.0));
+        // replug under a new client number: same id, reopened on the new raw name
+        fake.set_ports(&[b]);
+        let ev = m.poll(t0 + Duration::from_secs(1));
+        assert!(
+            matches!(&ev[..], [DeviceEvent::Disconnected(d), DeviceEvent::Connected(i)]
+            if *d == want && i.id == want)
+        );
+        assert_eq!(
+            fake.0.borrow().open_attempts.last().map(String::as_str),
+            Some(b)
+        );
+    }
+
+    #[test]
+    fn legacy_input_matches_normalised() {
+        assert!(
+            default_settings(
+                "Midi Through:Midi Through Port-0 14:0",
+                Some("Midi Through:Midi Through Port-0 20:0")
+            )
+            .enabled
+        );
+        assert!(!default_settings("Midi Through:Midi Through Port-0 14:0", None).enabled);
+        assert_eq!(classify("LUMI Keys 20:0").0, DeviceKind::Lumi);
     }
 
     #[test]

@@ -45,11 +45,32 @@ pub enum DeviceEvent {
         message: midly::MidiMessage,
     },
     /// Full message including F0 .. F7.
-    SysEx { device: DeviceId, bytes: Vec<u8> },
+    SysEx {
+        device: DeviceId,
+        bytes: Vec<u8>,
+    },
+}
+
+/// Strips a trailing ALSA `client:port` suffix (`\s+\d+:\d+$`) from a port name, so ids stay
+/// stable when the client number changes between plugs.
+pub fn normalize_port_name(name: &str) -> &str {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let Some((head, port)) = name.rsplit_once(':') else {
+        return name;
+    };
+    if !digits(port) {
+        return name;
+    }
+    let without_client = head.trim_end_matches(|c: char| c.is_ascii_digit());
+    let client = &head[without_client.len()..];
+    if !digits(client) || !without_client.ends_with(char::is_whitespace) {
+        return name;
+    }
+    without_client.trim_end()
 }
 
 pub fn classify(name: &str) -> (DeviceKind, Capabilities) {
-    if name.to_lowercase().contains("lumi") {
+    if normalize_port_name(name).to_lowercase().contains("lumi") {
         (
             DeviceKind::Lumi,
             Capabilities {
@@ -69,7 +90,8 @@ pub fn classify(name: &str) -> (DeviceKind, Capabilities) {
 }
 
 pub fn default_settings(name: &str, legacy_input: Option<&str>) -> DeviceSettings {
-    let enabled = legacy_input == Some(name) || !name.contains("Through");
+    let name = normalize_port_name(name);
+    let enabled = legacy_input.map(normalize_port_name) == Some(name) || !name.contains("Through");
     DeviceSettings {
         enabled,
         game_sound: true,

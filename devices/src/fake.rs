@@ -1,10 +1,5 @@
 use crate::{DeviceId, PortBackend, PortHandle};
-use std::{
-    cell::RefCell,
-    collections::HashMap,
-    rc::Rc,
-    sync::mpsc::Sender,
-};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::mpsc::Sender};
 
 #[derive(Default)]
 pub struct FakeState {
@@ -71,7 +66,8 @@ impl PortBackend for FakeBackend {
         if !exists {
             return Err("port not found".into());
         }
-        st.sinks.insert((port_name.to_string(), occurrence), (id, sink));
+        st.sinks
+            .insert((port_name.to_string(), occurrence), (id, sink));
         Ok(Box::new(FakeHandle))
     }
 }
