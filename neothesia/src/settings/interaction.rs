@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use ::devices::{DeviceId, DeviceSettings};
+
 pub enum SettingsInteraction {
     None,
     ThemeSelected(String),
@@ -8,6 +10,7 @@ pub enum SettingsInteraction {
     AddSoundFontFolder,
     RemoveSoundFontFolder(usize),
     SoundFontSelected(usize),
+    DeviceSettingsChanged(DeviceId, DeviceSettings),
     OutputDeviceSelected(String),
     AudioGainChanged(f32),
     PlaybackGainChanged(f32),

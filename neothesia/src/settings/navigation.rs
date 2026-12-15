@@ -4,6 +4,7 @@ use neothesia_core::design::{colors, radius, sizes, spacing};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     General,
+    Devices,
     Midi,
     Audio,
     Themes,
@@ -14,6 +15,7 @@ impl SettingsTab {
     pub fn label(&self) -> &'static str {
         match self {
             SettingsTab::General => "General",
+            SettingsTab::Devices => "Devices",
             SettingsTab::Midi => "MIDI Setup",
             SettingsTab::Audio => "Audio",
             SettingsTab::Themes => "Themes",
@@ -24,6 +26,7 @@ impl SettingsTab {
     pub fn icon(&self) -> &'static str {
         match self {
             SettingsTab::General => "⚙",
+            SettingsTab::Devices => "⌨",
             SettingsTab::Midi => "🎹",
             SettingsTab::Audio => "🔊",
             SettingsTab::Themes => "🎨",
@@ -34,6 +37,7 @@ impl SettingsTab {
     pub fn all() -> Vec<SettingsTab> {
         vec![
             SettingsTab::General,
+            SettingsTab::Devices,
             SettingsTab::Midi,
             SettingsTab::Audio,
             SettingsTab::Themes,

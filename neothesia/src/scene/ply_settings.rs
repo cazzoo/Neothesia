@@ -14,6 +14,7 @@ pub struct PlySettingsScene {
     sidebar: Sidebar,
     settings_nav: crate::settings::SettingsNav,
     general_page: crate::settings::pages::GeneralPage,
+    devices_page: crate::settings::pages::DevicesPage,
     midi_page: crate::settings::pages::MidiPage,
     audio_page: crate::settings::pages::AudioPage,
     themes_page: crate::settings::pages::ThemesPage,
@@ -34,6 +35,7 @@ impl PlySettingsScene {
             sidebar,
             settings_nav: crate::settings::SettingsNav::new(),
             general_page: crate::settings::pages::GeneralPage::new(),
+            devices_page: crate::settings::pages::DevicesPage::new(),
             midi_page: crate::settings::pages::MidiPage::new(),
             audio_page: crate::settings::pages::AudioPage::new(),
             themes_page: crate::settings::pages::ThemesPage::new(),
@@ -99,6 +101,10 @@ impl PlySettingsScene {
                     }
                 }
                 ctx.config.save();
+            }
+            SettingsInteraction::DeviceSettingsChanged(id, settings) => {
+                ctx.midi_input
+                    .set_device_settings(&id, settings, &mut ctx.config);
             }
             SettingsInteraction::OutputDeviceSelected(device) => {
                 log::info!("Output device selected: {}", device);
@@ -187,6 +193,9 @@ impl PlySettingsScene {
             SettingsInteraction::OpenPopup(popup_type) => match popup_type.as_str() {
                 "output" => {
                     self.cycle_output_device(ctx);
+                }
+                "goto_devices" => {
+                    self.settings_nav.current_tab = crate::settings::SettingsTab::Devices;
                 }
                 "goto_midi" => {
                     self.settings_nav.current_tab = crate::settings::SettingsTab::Midi;
@@ -285,6 +294,20 @@ impl PlyScene for PlySettingsScene {
                 mouse_pressed,
                 mouse_down,
             ),
+            crate::settings::SettingsTab::Devices => {
+                self.devices_page.devices = ctx.midi_input.devices();
+                self.devices_page.render(
+                    content_x,
+                    content_y,
+                    content_w,
+                    content_h,
+                    &ctx.config,
+                    mouse_x,
+                    mouse_y,
+                    mouse_pressed,
+                    mouse_down,
+                )
+            }
             crate::settings::SettingsTab::Midi => {
                 self.midi_page.output_devices = ctx
                     .output_manager
@@ -351,6 +374,9 @@ impl PlyScene for PlySettingsScene {
             match self.settings_nav.current_tab {
                 crate::settings::SettingsTab::General => {
                     self.general_page.handle_scroll(mouse_wheel.1)
+                }
+                crate::settings::SettingsTab::Devices => {
+                    self.devices_page.handle_scroll(mouse_wheel.1)
                 }
                 crate::settings::SettingsTab::Midi => self.midi_page.handle_scroll(mouse_wheel.1),
                 crate::settings::SettingsTab::Audio => self.audio_page.handle_scroll(mouse_wheel.1),
