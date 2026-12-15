@@ -58,6 +58,9 @@ pub struct MacroquadContext {
 
     pub toast: ToastManager,
 
+    /// Background song-folder scan started at launch
+    pub library_scan: Option<crate::song_library::BackgroundScan>,
+
     #[cfg(debug_assertions)]
     pub fps_ticker: MacroquadFpsTicker,
 }
@@ -115,10 +118,16 @@ impl MacroquadContext {
             resume_playback_time: None,
             resume_song: None,
             toast: ToastManager::new(),
+            library_scan: None,
 
             #[cfg(debug_assertions)]
             fps_ticker: MacroquadFpsTicker::new(),
         };
+
+        ctx.library_scan = Some(crate::song_library::BackgroundScan::start(
+            ctx.song_library_db.path().to_path_buf(),
+            ctx.config.song_directories().to_vec(),
+        ));
 
         if let Some(input_name) = ctx.config.input() {
             log::info!("[CTX] Auto-connecting MIDI input: '{}'", input_name);

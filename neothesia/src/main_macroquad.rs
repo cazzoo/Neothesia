@@ -49,6 +49,21 @@ impl MacroquadNeothesia {
         self.context.window_state.update();
         self.context.toast.update();
 
+        let scan_result = self.context.library_scan.as_mut().and_then(|s| s.poll());
+        match scan_result {
+            Some(Ok(n)) => {
+                self.context.library_scan = None;
+                self.current_scene.on_library_updated(&mut self.context);
+                self.context.toast.show(format!("Library: {n} songs indexed"));
+            }
+            Some(Err(e)) => {
+                self.context.library_scan = None;
+                log::warn!("Song library scan failed: {e}");
+                self.context.toast.show("Library scan failed".to_string());
+            }
+            None => {}
+        }
+
         if let Some(event) = self.current_scene.update(&mut self.context, delta) {
             self.event_queue.push(event);
         }

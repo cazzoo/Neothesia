@@ -1,3 +1,4 @@
+pub mod background_scan;
 pub mod database;
 pub mod models;
 pub mod parser;
@@ -5,6 +6,7 @@ pub mod scanner;
 
 pub use database::{SongRepository, SqliteSongRepository, DatabaseError};
 pub use models::{SongEntry, SortPreference, FilterState, difficulty_label};
+pub use background_scan::BackgroundScan;
 pub use scanner::SongScanner;
 
 // Re-export commonly used types

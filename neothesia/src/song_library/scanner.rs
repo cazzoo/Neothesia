@@ -104,3 +104,64 @@ impl Default for SongScanner {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::song_library::database::{SongRepository, SqliteSongRepository};
+
+    const TEST_MID: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test.mid");
+
+    fn repo() -> (tempfile::TempDir, SqliteSongRepository) {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = SqliteSongRepository::new(dir.path().join("lib.db")).unwrap();
+        (dir, repo)
+    }
+
+    fn song_dir_with_valid() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::copy(TEST_MID, d.path().join("a.mid")).unwrap();
+        d
+    }
+
+    #[test]
+    fn index_adds_midi_files() {
+        let (_db, repo) = repo();
+        let d = song_dir_with_valid();
+        let s = SongScanner::new().index_directories(&[d.path().to_path_buf()], &repo, None);
+        assert_eq!(s.songs_added, 1);
+        assert_eq!(repo.song_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn rescan_does_not_duplicate() {
+        let (_db, repo) = repo();
+        let d = song_dir_with_valid();
+        let dirs = [d.path().to_path_buf()];
+        SongScanner::new().index_directories(&dirs, &repo, None);
+        SongScanner::new().index_directories(&dirs, &repo, None);
+        assert_eq!(repo.song_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn corrupt_midi_is_skipped() {
+        let (_db, repo) = repo();
+        let d = song_dir_with_valid();
+        std::fs::write(d.path().join("bad.mid"), b"not midi").unwrap();
+        let s = SongScanner::new().index_directories(&[d.path().to_path_buf()], &repo, None);
+        assert_eq!(s.songs_skipped, 1);
+        assert_eq!(repo.song_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn missing_dir_is_ignored() {
+        let (_db, repo) = repo();
+        let d = song_dir_with_valid();
+        let dirs = [
+            d.path().join("does_not_exist"),
+            d.path().to_path_buf(),
+        ];
+        SongScanner::new().index_directories(&dirs, &repo, None);
+        assert_eq!(repo.song_count().unwrap(), 1);
+    }
+}

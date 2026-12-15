@@ -409,6 +409,10 @@ impl SqliteSongRepository {
         Ok(base_dir.join("song_library.db"))
     }
 
+    pub fn path(&self) -> &Path {
+        &self.db_path
+    }
+
     fn get_connection(&self) -> Result<Connection> {
         Connection::open(&self.db_path).map_err(Into::into)
     }

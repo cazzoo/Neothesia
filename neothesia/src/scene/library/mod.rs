@@ -42,6 +42,10 @@ impl PlySongLibraryScene {
 }
 
 impl PlyScene for PlySongLibraryScene {
+    fn on_library_updated(&mut self, ctx: &mut MacroquadContext) {
+        self.load_songs(ctx);
+    }
+
     fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
         use macroquad::prelude::*;
 

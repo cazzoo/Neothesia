@@ -54,6 +54,9 @@ pub trait PlyScene {
     fn handle_midi_event(&mut self, _channel: u8, _message: &midi_file::midly::MidiMessage) {
         log::debug!("[SCENE-MIDI] Default (no-op) handler called - scene has no MIDI override");
     }
+
+    /// Called when the background library scan has finished
+    fn on_library_updated(&mut self, _ctx: &mut MacroquadContext) {}
 }
 
 /// PLY Menu Scene
