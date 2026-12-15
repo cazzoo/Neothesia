@@ -54,7 +54,7 @@ impl MacroquadNeothesia {
             Some(Ok(n)) => {
                 self.context.library_scan = None;
                 self.current_scene.on_library_updated(&mut self.context);
-                self.context.toast.show(format!("Library: {n} songs indexed"));
+                self.context.toast.show(format!("Library: {n} songs"));
             }
             Some(Err(e)) => {
                 self.context.library_scan = None;

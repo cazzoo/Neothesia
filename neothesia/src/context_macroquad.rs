@@ -165,14 +165,6 @@ impl MacroquadContext {
         song.path = Some(entry.file_path.clone());
         Some(song)
     }
-
-    pub fn refresh_song_library(&self) -> Result<(), crate::song_library::Error> {
-        use crate::song_library::SongRepository;
-
-        let song_dirs = self.config.song_directories();
-        self.song_library_db.scan_directories(&song_dirs)?;
-        Ok(())
-    }
 }
 
 /// Window state adapted for macroquad
