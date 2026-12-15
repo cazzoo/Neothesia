@@ -4,6 +4,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::mpsc::Sender};
 #[derive(Default)]
 pub struct FakeState {
     pub ports: Vec<String>,
+    pub list_error: Option<String>,
     pub fail_open: Vec<String>,
     pub open_attempts: Vec<String>,
     /// Keyed by (port name, occurrence index) of the physical port that was opened.
@@ -46,8 +47,12 @@ struct FakeHandle;
 impl PortHandle for FakeHandle {}
 
 impl PortBackend for FakeBackend {
-    fn list_inputs(&mut self) -> Vec<String> {
-        self.0.borrow().ports.clone()
+    fn list_inputs(&mut self) -> Result<Vec<String>, String> {
+        let st = self.0.borrow();
+        match &st.list_error {
+            Some(e) => Err(e.clone()),
+            None => Ok(st.ports.clone()),
+        }
     }
 
     fn open(

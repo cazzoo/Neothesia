@@ -41,7 +41,7 @@ impl MacroquadMidiInputManager {
         );
 
         Self {
-            manager: DeviceManager::new(MidirBackend, settings, legacy),
+            manager: DeviceManager::new(MidirBackend::default(), settings, legacy),
             pressure_history: vec![0.0; PRESSURE_HISTORY_LEN],
             pressed_notes: HashSet::new(),
             note_pressures: HashMap::new(),

@@ -24,6 +24,7 @@ pub struct DeviceManager<B: PortBackend> {
     legacy_input: Option<String>,
     last_scan: Option<Instant>,
     last_ports: Vec<String>,
+    list_failing: bool,
     /// id -> port name for the latest listing
     present: Vec<(DeviceId, String, usize)>,
     known: HashMap<DeviceId, DeviceInfo>,
@@ -49,6 +50,7 @@ impl<B: PortBackend> DeviceManager<B> {
             legacy_input,
             last_scan: None,
             last_ports: Vec::new(),
+            list_failing: false,
             present: Vec::new(),
             known: HashMap::new(),
             open: HashMap::new(),
@@ -77,7 +79,20 @@ impl<B: PortBackend> DeviceManager<B> {
     }
 
     fn rescan(&mut self) {
-        let ports = self.backend.list_inputs();
+        let ports = match self.backend.list_inputs() {
+            Ok(ports) => {
+                self.list_failing = false;
+                ports
+            }
+            Err(err) => {
+                // Keep the current state; log once per transition into failure.
+                if !self.list_failing {
+                    log::error!("Failed to list MIDI inputs: {err}");
+                    self.list_failing = true;
+                }
+                return;
+            }
+        };
         if ports == self.last_ports {
             return;
         }
@@ -484,6 +499,22 @@ mod tests {
         );
         assert!(!default_settings("Midi Through:Midi Through Port-0 14:0", None).enabled);
         assert_eq!(classify("LUMI Keys 20:0").0, DeviceKind::Lumi);
+    }
+
+    #[test]
+    fn list_failure_keeps_state() {
+        let (mut m, fake) = mgr(&["A"]);
+        let t0 = Instant::now();
+        let ev = m.poll(t0);
+        assert!(matches!(&ev[..], [DeviceEvent::Connected(i)] if i.id == id("A")));
+        fake.0.borrow_mut().list_error = Some("boom".into());
+        assert!(m.poll(t0 + Duration::from_secs(1)).is_empty());
+        assert!(m.poll(t0 + Duration::from_secs(2)).is_empty());
+        assert!(m.list_failing);
+        fake.0.borrow_mut().list_error = None;
+        assert!(m.poll(t0 + Duration::from_secs(3)).is_empty());
+        assert!(!m.list_failing);
+        assert!(m.devices()[0].2);
     }
 
     #[test]

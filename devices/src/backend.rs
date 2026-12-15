@@ -6,7 +6,8 @@ use std::sync::mpsc::Sender;
 pub trait PortHandle: Send {}
 
 pub trait PortBackend {
-    fn list_inputs(&mut self) -> Vec<String>;
+    /// Err means the listing is unavailable (not that no devices exist).
+    fn list_inputs(&mut self) -> Result<Vec<String>, String>;
     /// Opens the `occurrence`-th (0-based) physical port called `port_name` in the current
     /// listing; raw MIDI byte messages go to `sink` tagged with `id`.
     fn open(
@@ -20,17 +21,24 @@ pub trait PortBackend {
 
 /// Production backend on top of midir (via `midi-io`).
 #[derive(Default)]
-pub struct MidirBackend;
+pub struct MidirBackend {
+    client: Option<MidiInputManager>,
+}
 
 struct MidirHandle(#[allow(dead_code)] MidiInputConnection);
 
 impl PortHandle for MidirHandle {}
 
 impl PortBackend for MidirBackend {
-    fn list_inputs(&mut self) -> Vec<String> {
-        MidiInputManager::new()
+    fn list_inputs(&mut self) -> Result<Vec<String>, String> {
+        if self.client.is_none() {
+            self.client = Some(MidiInputManager::new().map_err(|e| e.to_string())?);
+        }
+        Ok(self
+            .client
+            .as_ref()
             .map(|m| m.input_names())
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 
     fn open(
