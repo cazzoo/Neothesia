@@ -1,0 +1,446 @@
+use crate::{
+    DeviceEvent, DeviceId, DeviceInfo, DeviceSettings, PortBackend, PortHandle, classify,
+    default_settings,
+};
+use midi_file::midly::{self, MidiMessage, live::LiveEvent, num::u7};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::mpsc::{Receiver, Sender, channel},
+    time::{Duration, Instant},
+};
+
+const SCAN_INTERVAL: Duration = Duration::from_secs(1);
+
+struct OpenPort {
+    _handle: Box<dyn PortHandle>,
+    held: Vec<(u8, u7)>,
+}
+
+pub struct DeviceManager<B: PortBackend> {
+    backend: B,
+    settings: HashMap<DeviceId, DeviceSettings>,
+    legacy_input: Option<String>,
+    last_scan: Option<Instant>,
+    last_ports: Vec<String>,
+    /// id -> port name for the latest listing
+    present: Vec<(DeviceId, String)>,
+    known: HashMap<DeviceId, DeviceInfo>,
+    open: HashMap<DeviceId, OpenPort>,
+    failed: HashSet<DeviceId>,
+    tx: Sender<(DeviceId, Vec<u8>)>,
+    rx: Receiver<(DeviceId, Vec<u8>)>,
+}
+
+impl<B: PortBackend> DeviceManager<B> {
+    pub fn new(
+        backend: B,
+        settings: HashMap<DeviceId, DeviceSettings>,
+        legacy_input: Option<String>,
+    ) -> Self {
+        let (tx, rx) = channel();
+        Self {
+            backend,
+            settings,
+            legacy_input,
+            last_scan: None,
+            last_ports: Vec::new(),
+            present: Vec::new(),
+            known: HashMap::new(),
+            open: HashMap::new(),
+            failed: HashSet::new(),
+            tx,
+            rx,
+        }
+    }
+
+    pub fn poll(&mut self, now: Instant) -> Vec<DeviceEvent> {
+        let mut events = Vec::new();
+        self.drain(&mut events);
+
+        let due = self
+            .last_scan
+            .is_none_or(|t| now.saturating_duration_since(t) >= SCAN_INTERVAL);
+        if due {
+            self.last_scan = Some(now);
+            self.rescan();
+        }
+
+        self.reconcile(&mut events);
+        events
+    }
+
+    fn rescan(&mut self) {
+        let ports = self.backend.list_inputs();
+        if ports == self.last_ports {
+            return;
+        }
+        self.failed.clear();
+
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        let mut present = Vec::new();
+        for name in &ports {
+            let c = counts.entry(name.as_str()).or_insert(0);
+            *c += 1;
+            let id = if *c == 1 {
+                DeviceId(name.clone())
+            } else {
+                DeviceId(format!("{name} #{c}"))
+            };
+            present.push((id, name.clone()));
+        }
+
+        for (id, name) in &present {
+            let (kind, capabilities) = classify(name);
+            self.known.insert(
+                id.clone(),
+                DeviceInfo {
+                    id: id.clone(),
+                    name: name.clone(),
+                    kind,
+                    capabilities,
+                },
+            );
+            let legacy = self.legacy_input.as_deref();
+            self.settings
+                .entry(id.clone())
+                .or_insert_with(|| default_settings(name, legacy));
+        }
+
+        self.present = present;
+        self.last_ports = ports;
+    }
+
+    fn reconcile(&mut self, events: &mut Vec<DeviceEvent>) {
+        // Close what is gone or disabled.
+        let to_close: Vec<DeviceId> = self
+            .open
+            .keys()
+            .filter(|id| {
+                let here = self.present.iter().any(|(p, _)| p == *id);
+                let enabled = self.settings.get(*id).is_none_or(|s| s.enabled);
+                !here || !enabled
+            })
+            .cloned()
+            .collect();
+        for id in to_close {
+            if let Some(port) = self.open.remove(&id) {
+                for (channel, key) in port.held {
+                    events.push(DeviceEvent::Midi {
+                        device: id.clone(),
+                        channel,
+                        message: MidiMessage::NoteOff {
+                            key,
+                            vel: u7::new(0),
+                        },
+                    });
+                }
+            }
+            events.push(DeviceEvent::Disconnected(id));
+        }
+
+        // Open what should be open.
+        let candidates: Vec<(DeviceId, String)> = self.present.clone();
+        for (id, name) in candidates {
+            let enabled = self.settings.get(&id).is_some_and(|s| s.enabled);
+            if !enabled || self.open.contains_key(&id) || self.failed.contains(&id) {
+                continue;
+            }
+            match self.backend.open(&name, id.clone(), self.tx.clone()) {
+                Ok(handle) => {
+                    self.open.insert(
+                        id.clone(),
+                        OpenPort {
+                            _handle: handle,
+                            held: Vec::new(),
+                        },
+                    );
+                    events.push(DeviceEvent::Connected(self.known[&id].clone()));
+                }
+                Err(err) => {
+                    log::error!("Failed to open MIDI input '{name}': {err}");
+                    self.failed.insert(id);
+                }
+            }
+        }
+    }
+
+    fn drain(&mut self, events: &mut Vec<DeviceEvent>) {
+        while let Ok((id, raw)) = self.rx.try_recv() {
+            let Some(port) = self.open.get_mut(&id) else {
+                continue;
+            };
+            match LiveEvent::parse(&raw) {
+                Ok(LiveEvent::Midi { channel, message }) => {
+                    let channel = channel.as_int();
+                    let message = match message {
+                        MidiMessage::NoteOn { key, vel } if vel.as_int() == 0 => {
+                            MidiMessage::NoteOff { key, vel }
+                        }
+                        m => m,
+                    };
+                    match message {
+                        MidiMessage::NoteOn { key, .. } => {
+                            if !port.held.contains(&(channel, key)) {
+                                port.held.push((channel, key));
+                            }
+                        }
+                        MidiMessage::NoteOff { key, .. } => {
+                            port.held.retain(|h| *h != (channel, key));
+                        }
+                        _ => {}
+                    }
+                    events.push(DeviceEvent::Midi {
+                        device: id,
+                        channel,
+                        message,
+                    });
+                }
+                Ok(LiveEvent::Common(midly::live::SystemCommon::SysEx(body))) => {
+                    let body = body.iter().map(|b| b.as_int());
+                    let mut bytes = vec![0xF0];
+                    bytes.extend(body);
+                    if bytes.last() != Some(&0xF7) || bytes.len() == 1 {
+                        bytes.push(0xF7);
+                    }
+                    events.push(DeviceEvent::SysEx { device: id, bytes });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn devices(&self) -> Vec<(DeviceInfo, DeviceSettings, bool)> {
+        let mut out: Vec<_> = self
+            .present
+            .iter()
+            .map(|(id, _)| id.clone())
+            .chain(
+                self.settings
+                    .keys()
+                    .filter(|id| !self.present.iter().any(|(p, _)| p == *id))
+                    .cloned(),
+            )
+            .map(|id| {
+                let info = self.known.get(&id).cloned().unwrap_or_else(|| {
+                    let (kind, capabilities) = classify(&id.0);
+                    DeviceInfo {
+                        id: id.clone(),
+                        name: id.0.clone(),
+                        kind,
+                        capabilities,
+                    }
+                });
+                let s = self.settings.get(&id).copied().unwrap_or(DeviceSettings {
+                    enabled: true,
+                    game_sound: true,
+                });
+                let connected = self.open.contains_key(&id);
+                (info, s, connected)
+            })
+            .collect();
+        // present first (listing order), absent sorted by id for stability
+        let n = self.present.len();
+        out[n..].sort_by(|a, b| a.0.id.0.cmp(&b.0.id.0));
+        out
+    }
+
+    pub fn settings(&self) -> &HashMap<DeviceId, DeviceSettings> {
+        &self.settings
+    }
+
+    pub fn set_settings(&mut self, id: &DeviceId, s: DeviceSettings) {
+        self.settings.insert(id.clone(), s);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Capabilities, DeviceKind, fake::FakeBackend};
+
+    fn id(s: &str) -> DeviceId {
+        DeviceId(s.into())
+    }
+
+    fn mgr(ports: &[&str]) -> (DeviceManager<FakeBackend>, FakeBackend) {
+        let fake = FakeBackend::new(ports);
+        (DeviceManager::new(fake.clone(), HashMap::new(), None), fake)
+    }
+
+    fn midi(device: &str, channel: u8, message: MidiMessage) -> DeviceEvent {
+        DeviceEvent::Midi {
+            device: id(device),
+            channel,
+            message,
+        }
+    }
+
+    fn note(key: u8, vel: u8) -> (u7, u7) {
+        (u7::new(key), u7::new(vel))
+    }
+
+    #[test]
+    fn classify_lumi_case_insensitive() {
+        let lumi = (
+            DeviceKind::Lumi,
+            Capabilities {
+                lights: true,
+                pressure: true,
+            },
+        );
+        assert_eq!(classify("LUMI Keys BLOCK"), lumi);
+        assert_eq!(classify("lumi keys"), lumi);
+        assert_eq!(
+            classify("Yamaha P-125"),
+            (
+                DeviceKind::Midi,
+                Capabilities {
+                    lights: false,
+                    pressure: false
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn default_settings_rules() {
+        assert!(!default_settings("Midi Through Port-0", None).enabled);
+        let y = default_settings("Yamaha", None);
+        assert!(y.enabled && y.game_sound);
+        assert!(default_settings("Midi Through Port-0", Some("Midi Through Port-0")).enabled);
+    }
+
+    #[test]
+    fn connects_all_enabled_ports() {
+        let (mut m, fake) = mgr(&["A", "B"]);
+        let t0 = Instant::now();
+        let ev = m.poll(t0);
+        assert_eq!(ev.len(), 2);
+        assert!(matches!(&ev[0], DeviceEvent::Connected(i) if i.id == id("A")));
+        assert!(matches!(&ev[1], DeviceEvent::Connected(i) if i.id == id("B")));
+        fake.send("B", &[0x90, 60, 100]);
+        let (key, vel) = note(60, 100);
+        assert_eq!(
+            m.poll(t0),
+            vec![midi("B", 0, MidiMessage::NoteOn { key, vel })]
+        );
+    }
+
+    #[test]
+    fn velocity_zero_is_note_off() {
+        let (mut m, fake) = mgr(&["A"]);
+        let t0 = Instant::now();
+        m.poll(t0);
+        fake.send("A", &[0x90, 60, 0]);
+        let (key, vel) = note(60, 0);
+        assert_eq!(
+            m.poll(t0),
+            vec![midi("A", 0, MidiMessage::NoteOff { key, vel })]
+        );
+    }
+
+    #[test]
+    fn sysex_passthrough() {
+        let (mut m, fake) = mgr(&["A"]);
+        let t0 = Instant::now();
+        m.poll(t0);
+        let bytes = vec![0xF0, 0x00, 0x21, 0x10, 0x77, 0x01, 0xF7];
+        fake.send("A", &bytes);
+        assert_eq!(
+            m.poll(t0),
+            vec![DeviceEvent::SysEx {
+                device: id("A"),
+                bytes
+            }]
+        );
+    }
+
+    #[test]
+    fn duplicate_names_get_suffix() {
+        let (mut m, _f) = mgr(&["USB MIDI", "USB MIDI"]);
+        let ev = m.poll(Instant::now());
+        assert!(matches!(&ev[0], DeviceEvent::Connected(i) if i.id == id("USB MIDI")));
+        assert!(matches!(&ev[1], DeviceEvent::Connected(i) if i.id == id("USB MIDI #2")
+            && i.name == "USB MIDI"));
+    }
+
+    #[test]
+    fn hotplug_connect_disconnect() {
+        let (mut m, fake) = mgr(&["A"]);
+        let t0 = Instant::now();
+        assert_eq!(m.poll(t0).len(), 1);
+        fake.set_ports(&["A", "C"]);
+        assert!(m.poll(t0 + Duration::from_millis(500)).is_empty());
+        let ev = m.poll(t0 + Duration::from_millis(1100));
+        assert!(matches!(&ev[..], [DeviceEvent::Connected(i)] if i.id == id("C")));
+        fake.set_ports(&["C"]);
+        let ev = m.poll(t0 + Duration::from_millis(2200));
+        assert_eq!(ev, vec![DeviceEvent::Disconnected(id("A"))]);
+    }
+
+    #[test]
+    fn held_notes_released_on_disconnect() {
+        let (mut m, fake) = mgr(&["A"]);
+        let t0 = Instant::now();
+        m.poll(t0);
+        fake.send("A", &[0x90, 60, 100]);
+        fake.send("A", &[0x90, 64, 100]);
+        assert_eq!(m.poll(t0).len(), 2);
+        fake.set_ports(&[]);
+        let ev = m.poll(t0 + Duration::from_secs(1));
+        let (k60, v0) = note(60, 0);
+        let (k64, _) = note(64, 0);
+        assert_eq!(
+            ev,
+            vec![
+                midi("A", 0, MidiMessage::NoteOff { key: k60, vel: v0 }),
+                midi("A", 0, MidiMessage::NoteOff { key: k64, vel: v0 }),
+                DeviceEvent::Disconnected(id("A")),
+            ]
+        );
+    }
+
+    #[test]
+    fn disable_closes_device() {
+        let (mut m, fake) = mgr(&["A"]);
+        let t0 = Instant::now();
+        m.poll(t0);
+        fake.send("A", &[0x90, 60, 100]);
+        m.poll(t0);
+        m.set_settings(
+            &id("A"),
+            DeviceSettings {
+                enabled: false,
+                game_sound: true,
+            },
+        );
+        let ev = m.poll(t0 + Duration::from_millis(10));
+        assert_eq!(ev.len(), 2);
+        assert!(matches!(
+            ev[0],
+            DeviceEvent::Midi {
+                message: MidiMessage::NoteOff { .. },
+                ..
+            }
+        ));
+        assert_eq!(ev[1], DeviceEvent::Disconnected(id("A")));
+        let d = m.devices();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].0.id, id("A"));
+        assert!(!d[0].2);
+    }
+
+    #[test]
+    fn open_failure_is_not_fatal() {
+        let (mut m, fake) = mgr(&["Busy"]);
+        fake.0.borrow_mut().fail_open.push("Busy".into());
+        let t0 = Instant::now();
+        assert!(m.poll(t0).is_empty());
+        assert!(m.poll(t0 + Duration::from_secs(2)).is_empty());
+        assert_eq!(fake.0.borrow().open_attempts.len(), 1);
+        // port list changes -> retried
+        fake.set_ports(&["Busy", "X"]);
+        m.poll(t0 + Duration::from_secs(4));
+        assert_eq!(fake.0.borrow().open_attempts.len(), 3); // Busy again + X
+    }
+}

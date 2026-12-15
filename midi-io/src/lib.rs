@@ -107,6 +107,32 @@ impl MidiInputManager {
     }
 }
 
+/// Raw-bytes input helpers (SysEx enabled, errors reported). Existing API above is unchanged.
+impl MidiInputManager {
+    /// Names of all currently visible input ports.
+    pub fn input_names(&self) -> Vec<String> {
+        self.inputs().into_iter().map(|p| p.0).collect()
+    }
+
+    /// Connect to the first port called `name`; all messages (including SysEx) go to `callback`.
+    pub fn connect_input_raw<F>(name: &str, mut callback: F) -> Result<MidiInputConnection, String>
+    where
+        F: FnMut(&[u8]) + Send + 'static,
+    {
+        let mut input = midir::MidiInput::new("MidiIo-in").map_err(|e| e.to_string())?;
+        input.ignore(midir::Ignore::None);
+        let port = input
+            .ports()
+            .into_iter()
+            .find(|info| input.port_name(info).ok().as_deref() == Some(name))
+            .ok_or_else(|| format!("port not found: {name}"))?;
+        input
+            .connect(&port, "MidiIo-in-conn", move |_, data, _| callback(data), ())
+            .map(MidiInputConnection)
+            .map_err(|e| e.to_string())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MidiOutputPort(String);
 
