@@ -13,9 +13,6 @@ pub use scanner::SongScanner;
 // Re-export commonly used types
 pub type SongLibraryDatabase = SqliteSongRepository;
 
-// Re-export Error for convenience
-pub use database::DatabaseError as Error;
-
 use std::path::PathBuf;
 
 /// Get the default database path

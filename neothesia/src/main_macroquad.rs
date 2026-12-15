@@ -157,10 +157,10 @@ impl MacroquadNeothesia {
                         None
                     }
                 };
-                if let Some(id) = id {
-                    if let Err(e) = crate::song_library::results::record_result(repo, id, &score_data) {
-                        log::warn!("Failed to save score for song {id}: {e}");
-                    }
+                if let Some((id, Err(e))) =
+                    id.map(|id| (id, crate::song_library::results::record_result(repo, id, &score_data)))
+                {
+                    log::warn!("Failed to save score for song {id}: {e}");
                 }
                 self.current_scene = Box::new(PlyScoreScene::new(song, score_data)) as Box<dyn PlyScene>;
             }
