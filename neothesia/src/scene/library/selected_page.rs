@@ -4,17 +4,17 @@ use neothesia_core::design::{colors, spacing};
 use crate::scene::ply_fonts;
 use crate::song_library::SongEntry;
 use crate::ui::components::{
-    GlassPanel, Header, ModeSelector, NavItem, SessionConfig, Sidebar, SidebarSection,
+    GlassPanel, Header, ModeSelector, NavItem, SessionConfig as SessionConfigWidget, Sidebar, SidebarSection,
 };
 use crate::virtual_resolution::{vh, vw};
-use crate::{DifficultyLevel, HandSelection, PlayMode, SessionConfig as SessionConfigData};
+use crate::{DifficultyLevel, HandSelection, PlayMode, SessionConfig};
 
 pub struct SongSelectedPage {
     pub header: Header,
     pub sidebar: Sidebar,
     pub song: Option<SongEntry>,
     pub mode_selector: ModeSelector,
-    pub session_config: SessionConfig,
+    pub session_config: SessionConfigWidget,
     pub scroll_offset: f32,
 }
 
@@ -26,7 +26,7 @@ impl SongSelectedPage {
             sidebar: Sidebar::new(),
             song: Some(song),
             mode_selector: ModeSelector::new(content_x, 64.0 + 360.0 + spacing::LG + 56.0),
-            session_config: SessionConfig::new(
+            session_config: SessionConfigWidget::new(
                 content_x,
                 64.0 + 360.0 + spacing::LG + 56.0 + 56.0 + spacing::LG,
             ),
@@ -34,9 +34,9 @@ impl SongSelectedPage {
         }
     }
 
-    fn build_session_config(&self) -> SessionConfigData {
+    fn build_session_config(&self) -> SessionConfig {
         let mode = self.mode_selector.selected_mode;
-        let mut config = SessionConfigData::for_mode(mode);
+        let mut config = SessionConfig::for_mode(mode);
         config.speed = self.session_config.speed;
         config.difficulty = self.session_config.difficulty;
         config.fingering_enabled = self.session_config.fingering_enabled;
@@ -450,5 +450,5 @@ pub enum SongSelectedInteraction {
     NavigateToFreePlay,
     NavigateToSettings,
     ModeSelected(PlayMode),
-    StartSession { config: SessionConfigData },
+    StartSession { config: SessionConfig },
 }

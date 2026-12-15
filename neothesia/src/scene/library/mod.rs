@@ -1,0 +1,167 @@
+//! Song library and song-selected scenes.
+
+pub mod list_page;
+pub mod selected_page;
+
+use crate::{
+    context_macroquad::MacroquadContext,
+    scene::ply_scene::PlyScene,
+    song_library::SongRepository,
+    song::Song,
+    virtual_resolution::vmouse,
+    NeothesiaEvent,
+};
+use macroquad::prelude::*;
+use std::time::Duration;
+
+pub struct PlySongLibraryScene {
+    song: Option<Song>,
+    page: self::list_page::SongLibraryPage,
+    pending_event: Option<NeothesiaEvent>,
+}
+
+impl PlySongLibraryScene {
+    pub fn new(song: Option<Song>) -> Self {
+        Self {
+            song,
+            page: self::list_page::SongLibraryPage::new(),
+            pending_event: None,
+        }
+    }
+
+    pub fn load_songs(&mut self, ctx: &mut MacroquadContext) {
+        use crate::song_library::{FilterState, SortPreference};
+        if let Ok(entries) = ctx
+            .song_library_db
+            .list_songs(&SortPreference::default(), &FilterState::default())
+        {
+            self.page.load_songs(entries);
+            log::info!("🎯 PLY NEW SONG LIBRARY: Loaded songs");
+        }
+    }
+}
+
+impl PlyScene for PlySongLibraryScene {
+    fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
+        use macroquad::prelude::*;
+
+        if self.page.songs.is_empty() {
+            self.load_songs(ctx);
+        }
+
+        if is_key_pressed(KeyCode::Escape) {
+            return Some(NeothesiaEvent::MainMenu(self.song.take()));
+        }
+
+        self.pending_event.take()
+    }
+
+    fn render(&mut self, _ctx: &mut MacroquadContext) {
+        let (mx, my) = vmouse();
+        let mouse_pressed = is_mouse_button_pressed(MouseButton::Left);
+        let mouse_down = is_mouse_button_down(MouseButton::Left);
+
+        use self::list_page::SongLibraryInteraction;
+
+        match self.page.render(mx, my, mouse_pressed, mouse_down) {
+            SongLibraryInteraction::SelectSong(entry) => {
+                match midi_file::MidiFile::new(&entry.file_path) {
+                    Ok(midi_file) => {
+                        let mut song = Song::new(midi_file);
+                        song.song_id = Some(entry.id);
+                        self.pending_event = Some(NeothesiaEvent::ShowSongSelected { song, entry });
+                    }
+                    Err(e) => {
+                        log::error!("Failed to load song from {:?}: {}", entry.file_path, e);
+                    }
+                }
+            }
+            SongLibraryInteraction::NavigateToFreePlay => {
+                self.pending_event = Some(NeothesiaEvent::FreePlay(self.song.take()));
+            }
+            SongLibraryInteraction::NavigateToPractice => {
+                self.pending_event = Some(NeothesiaEvent::FreePlay(self.song.take()));
+            }
+            SongLibraryInteraction::NavigateToSettings => {
+                self.pending_event = Some(NeothesiaEvent::ShowSettings);
+            }
+            SongLibraryInteraction::None => {}
+        }
+    }
+}
+
+/// PLY Song Selected Scene
+pub struct PlySongSelectedScene {
+    song: Option<Song>,
+    page: Option<self::selected_page::SongSelectedPage>,
+    pending_event: Option<NeothesiaEvent>,
+}
+
+impl PlySongSelectedScene {
+    pub fn new(song: Song) -> Self {
+        let entry = crate::song_library::SongEntry {
+            id: song.song_id.unwrap_or(0),
+            file_path: std::path::PathBuf::from(&song.file.name),
+            name: song.file.name.clone(),
+            difficulty: 5,
+            duration_secs: 300,
+            track_count: song.file.tracks.len(),
+            play_count: 0,
+            last_score: None,
+            best_score: None,
+            last_played_at: None,
+            created_at: chrono::Utc::now(),
+            genre: Some("Classical".to_string()),
+            labels: Vec::new(),
+        };
+
+        Self {
+            song: Some(song),
+            page: Some(self::selected_page::SongSelectedPage::new(entry)),
+            pending_event: None,
+        }
+    }
+}
+
+impl PlyScene for PlySongSelectedScene {
+    fn update(&mut self, _ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
+        use macroquad::prelude::*;
+
+        if is_key_pressed(KeyCode::Escape) {
+            return Some(NeothesiaEvent::ShowSongLibrary(self.song.take()));
+        }
+
+        self.pending_event.take()
+    }
+
+    fn render(&mut self, _ctx: &mut MacroquadContext) {
+        if let Some(page) = &mut self.page {
+            let (mx, my) = vmouse();
+            let mouse_pressed = is_mouse_button_pressed(MouseButton::Left);
+            let mouse_down = is_mouse_button_down(MouseButton::Left);
+
+            use self::selected_page::SongSelectedInteraction;
+
+            match page.render(mx, my, mouse_pressed, mouse_down) {
+                SongSelectedInteraction::NavigateBack => {
+                    self.pending_event = Some(NeothesiaEvent::ShowSongLibrary(self.song.take()));
+                }
+                SongSelectedInteraction::NavigateToFreePlay => {
+                    self.pending_event = Some(NeothesiaEvent::FreePlay(self.song.take()));
+                }
+                SongSelectedInteraction::NavigateToSettings => {
+                    self.pending_event = Some(NeothesiaEvent::ShowSettings);
+                }
+                SongSelectedInteraction::ModeSelected(mode) => {
+                    log::info!("Mode selected: {:?}", mode);
+                }
+                SongSelectedInteraction::StartSession { config } => {
+                    if let Some(song) = self.song.take() {
+                        self.pending_event = Some(NeothesiaEvent::StartSession { song, config });
+                    }
+                }
+                SongSelectedInteraction::None => {}
+            }
+        }
+    }
+}

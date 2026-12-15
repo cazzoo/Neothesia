@@ -19,7 +19,7 @@ fn create_conf() -> Conf {
 // Use existing modules from crate root
 use crate::context_macroquad::MacroquadContext;
 use crate::song::Song;
-use crate::scene::{PlyScene, PlyMenuScene, PlyPlayingScene, PlyFreeplayScene, PlyScoreScene, PlySettingsScene, PlyNewSongLibraryScene, PlySongSelectedScene};
+use crate::scene::{PlyScene, PlyMenuScene, PlyPlayingScene, PlyFreeplayScene, PlyScoreScene, PlySettingsScene, PlySongLibraryScene, PlySongSelectedScene};
 use crate::NeothesiaEvent;
 
 struct MacroquadNeothesia {
@@ -33,7 +33,7 @@ impl MacroquadNeothesia {
         let mut context = MacroquadContext::new();
         let song = Song::from_env_macroquad(&context);
         
-        let mut scene = PlyNewSongLibraryScene::new(song);
+        let mut scene = PlySongLibraryScene::new(song);
         scene.load_songs(&mut context);
         let current_scene = Box::new(scene) as Box<dyn PlyScene>;
 
@@ -120,7 +120,7 @@ impl MacroquadNeothesia {
                 }
             }
             NeothesiaEvent::ShowSongLibrary(song) => {
-                let mut scene = PlyNewSongLibraryScene::new(song);
+                let mut scene = PlySongLibraryScene::new(song);
                 scene.load_songs(&mut self.context);
                 self.current_scene = Box::new(scene) as Box<dyn PlyScene>;
             }
