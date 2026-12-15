@@ -14,6 +14,8 @@ const SCAN_INTERVAL: Duration = Duration::from_secs(1);
 struct OpenPort {
     _handle: Box<dyn PortHandle>,
     held: Vec<(u8, u7)>,
+    /// Name group the device belongs to (ports sharing a name).
+    group: String,
 }
 
 pub struct DeviceManager<B: PortBackend> {
@@ -27,6 +29,9 @@ pub struct DeviceManager<B: PortBackend> {
     known: HashMap<DeviceId, DeviceInfo>,
     open: HashMap<DeviceId, OpenPort>,
     failed: HashSet<DeviceId>,
+    group_counts: HashMap<String, usize>,
+    /// Groups whose size changed since the last reconcile: all their devices restart.
+    restart_groups: HashSet<String>,
     tx: Sender<(DeviceId, Vec<u8>)>,
     rx: Receiver<(DeviceId, Vec<u8>)>,
 }
@@ -48,6 +53,8 @@ impl<B: PortBackend> DeviceManager<B> {
             known: HashMap::new(),
             open: HashMap::new(),
             failed: HashSet::new(),
+            group_counts: HashMap::new(),
+            restart_groups: HashSet::new(),
             tx,
             rx,
         }
@@ -107,6 +114,17 @@ impl<B: PortBackend> DeviceManager<B> {
                 .or_insert_with(|| default_settings(name, legacy));
         }
 
+        // Ids shift when a group changes size, so every open device of a changed group is
+        // closed and reopened fresh.
+        let new_counts: HashMap<String, usize> =
+            counts.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        for (group, old) in &self.group_counts {
+            if new_counts.get(group) != Some(old) {
+                self.restart_groups.insert(group.clone());
+            }
+        }
+        self.group_counts = new_counts;
+
         self.present = present;
         self.last_ports = ports;
     }
@@ -115,14 +133,15 @@ impl<B: PortBackend> DeviceManager<B> {
         // Close what is gone or disabled.
         let to_close: Vec<DeviceId> = self
             .open
-            .keys()
-            .filter(|id| {
+            .iter()
+            .filter(|(id, port)| {
                 let here = self.present.iter().any(|(p, _, _)| p == *id);
                 let enabled = self.settings.get(*id).is_none_or(|s| s.enabled);
-                !here || !enabled
+                !here || !enabled || self.restart_groups.contains(&port.group)
             })
-            .cloned()
+            .map(|(id, _)| id.clone())
             .collect();
+        self.restart_groups.clear();
         for id in to_close {
             if let Some(port) = self.open.remove(&id) {
                 for (channel, key) in port.held {
@@ -154,6 +173,7 @@ impl<B: PortBackend> DeviceManager<B> {
                         OpenPort {
                             _handle: handle,
                             held: Vec::new(),
+                            group: name.clone(),
                         },
                     );
                     events.push(DeviceEvent::Connected(self.known[&id].clone()));
@@ -382,6 +402,35 @@ mod tests {
         assert_eq!(
             m.poll(t0),
             vec![midi("USB MIDI", 0, MidiMessage::NoteOn { key, vel })]
+        );
+    }
+
+    #[test]
+    fn duplicate_group_restarts_when_size_changes() {
+        let (mut m, fake) = mgr(&["X", "X"]);
+        let t0 = Instant::now();
+        m.poll(t0);
+        fake.send_physical(0, &[0x90, 60, 100]);
+        fake.send_physical(1, &[0x90, 62, 100]);
+        assert_eq!(m.poll(t0).len(), 2);
+        fake.set_ports(&["X"]);
+        let ev = m.poll(t0 + Duration::from_secs(1));
+        let (k60, v0) = note(60, 0);
+        let (k62, _) = note(62, 0);
+        assert_eq!(ev.len(), 5);
+        assert!(ev.contains(&midi("X", 0, MidiMessage::NoteOff { key: k60, vel: v0 })));
+        assert!(ev.contains(&midi("X #2", 0, MidiMessage::NoteOff { key: k62, vel: v0 })));
+        assert!(ev.contains(&DeviceEvent::Disconnected(id("X"))));
+        assert!(ev.contains(&DeviceEvent::Disconnected(id("X #2"))));
+        assert!(matches!(&ev[4], DeviceEvent::Connected(i) if i.id == id("X")));
+        let connected: Vec<_> = m.devices().into_iter().filter(|d| d.2).collect();
+        assert_eq!(connected.len(), 1);
+        assert_eq!(connected[0].0.id, id("X"));
+        fake.send_physical(0, &[0x90, 65, 100]);
+        let (key, vel) = note(65, 100);
+        assert_eq!(
+            m.poll(t0 + Duration::from_secs(1)),
+            vec![midi("X", 0, MidiMessage::NoteOn { key, vel })]
         );
     }
 
