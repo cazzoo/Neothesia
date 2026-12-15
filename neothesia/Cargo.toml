@@ -20,6 +20,7 @@ env_logger.workspace = true
 neothesia-core.workspace = true
 midi-file.workspace = true
 midi-io.workspace = true
+devices.workspace = true
 ply-engine.workspace = true
 futures-channel.workspace = true
 futures = "0.3"

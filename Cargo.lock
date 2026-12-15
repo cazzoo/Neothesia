@@ -1842,6 +1842,7 @@ dependencies = [
  "chrono",
  "cosmic-text",
  "cpal",
+ "devices",
  "dirs",
  "embed-resource",
  "env_logger",

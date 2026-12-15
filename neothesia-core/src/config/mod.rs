@@ -195,14 +195,6 @@ impl Config {
         self.devices.input.as_deref()
     }
 
-    pub fn input(&self) -> Option<&str> {
-        self.devices.input.as_deref()
-    }
-
-    pub fn set_input<D: std::fmt::Display>(&mut self, v: Option<D>) {
-        self.devices.input = v.map(|v| v.to_string());
-    }
-
     pub fn background_color(&self) -> (u8, u8, u8) {
         self.appearance.background_color
     }

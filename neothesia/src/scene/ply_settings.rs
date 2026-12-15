@@ -100,12 +100,6 @@ impl PlySettingsScene {
                 }
                 ctx.config.save();
             }
-            SettingsInteraction::InputDeviceSelected(device) => {
-                log::info!("[SETTINGS] Input device selected: '{}'", device);
-                ctx.config.set_input(Some(&device));
-                ctx.config.save();
-                ctx.midi_input.connect_input(&device);
-            }
             SettingsInteraction::OutputDeviceSelected(device) => {
                 log::info!("Output device selected: {}", device);
                 let outputs = ctx.output_manager.outputs();
@@ -191,9 +185,6 @@ impl PlySettingsScene {
                 ctx.config.save();
             }
             SettingsInteraction::OpenPopup(popup_type) => match popup_type.as_str() {
-                "input" => {
-                    self.cycle_input_device(ctx);
-                }
                 "output" => {
                     self.cycle_output_device(ctx);
                 }
@@ -226,26 +217,6 @@ impl PlySettingsScene {
             ctx.config.synth_config.add_soundfont_folder(folder);
             ctx.config.save();
         }
-    }
-
-    fn cycle_input_device(&mut self, ctx: &mut MacroquadContext) {
-        let ports = ctx.midi_input.inputs();
-        if ports.is_empty() {
-            log::info!("No MIDI input devices available");
-            return;
-        }
-
-        let current = ctx.config.input().unwrap_or("");
-        let next = if let Some(idx) = ports.iter().position(|n| n == current) {
-            ports[(idx + 1) % ports.len()].clone()
-        } else {
-            ports[0].clone()
-        };
-
-        log::info!("Switching input device to: {}", next);
-        ctx.config.set_input(Some(&next));
-        ctx.config.save();
-        ctx.midi_input.connect_input(&next);
     }
 
     fn cycle_output_device(&mut self, ctx: &mut MacroquadContext) {
@@ -315,7 +286,6 @@ impl PlyScene for PlySettingsScene {
                 mouse_down,
             ),
             crate::settings::SettingsTab::Midi => {
-                self.midi_page.input_devices = ctx.midi_input.inputs();
                 self.midi_page.output_devices = ctx
                     .output_manager
                     .outputs()

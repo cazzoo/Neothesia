@@ -108,7 +108,7 @@ impl MacroquadContext {
             log::info!("Connected to synth output");
         }
 
-        let midi_input = MacroquadMidiInputManager::new();
+        let midi_input = MacroquadMidiInputManager::new(&config);
 
         let mut ctx = Self {
             window_state,
@@ -132,13 +132,6 @@ impl MacroquadContext {
             ctx.song_library_db.path().to_path_buf(),
             ctx.config.song_directories().to_vec(),
         ));
-
-        if let Some(input_name) = ctx.config.input() {
-            log::info!("[CTX] Auto-connecting MIDI input: '{}'", input_name);
-            ctx.midi_input.connect_input(input_name);
-        } else {
-            log::info!("[CTX] No MIDI input configured, skipping auto-connect");
-        }
 
         ctx
     }

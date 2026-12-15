@@ -68,24 +68,27 @@ impl MacroquadNeothesia {
             self.event_queue.push(event);
         }
 
-        if let Some(new_port) = self.context.midi_input.poll_hotplug() {
-            if let Some(configured) = self.context.config.input() {
-                self.context.midi_input.connect_input(configured);
-                self.context.toast.show(format!("🎹 MIDI: {}", configured));
-            } else {
-                self.context.midi_input.connect_input(&new_port);
-                self.context.toast.show(format!("🎹 MIDI: {}", new_port));
+        // Poll all enabled devices and route their events
+        let events = self.context.midi_input.poll();
+        if !events.is_empty() {
+            for event in &events {
+                let routed = crate::device_routing::route(event, self.context.midi_input.settings());
+                if let Some((channel, message)) = routed.to_scene {
+                    self.current_scene.handle_midi_event(channel, &message);
+                }
+                if let Some((channel, message)) = routed.to_synth {
+                    let conn = self.context.output_manager.connection();
+                    conn.midi_event(channel.into(), message);
+                }
+                if let Some(toast) = routed.toast {
+                    self.context.toast.show(toast);
+                }
             }
         }
+        self.context
+            .midi_input
+            .persist_new_devices(&mut self.context.config);
 
-        // Poll MIDI input events and route to current scene
-        for (channel, message) in self.context.midi_input.poll_events() {
-            self.current_scene.handle_midi_event(channel, &message);
-
-            let conn = self.context.output_manager.connection();
-            conn.midi_event(channel.into(), message);
-        }
-        
         // Process events
         while let Some(event) = self.event_queue.pop() {
             self.handle_event(event);

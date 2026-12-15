@@ -8,7 +8,6 @@ pub enum SettingsInteraction {
     AddSoundFontFolder,
     RemoveSoundFontFolder(usize),
     SoundFontSelected(usize),
-    InputDeviceSelected(String),
     OutputDeviceSelected(String),
     AudioGainChanged(f32),
     PlaybackGainChanged(f32),
