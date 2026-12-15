@@ -914,15 +914,16 @@ impl SongRepository for SqliteSongRepository {
 mod tests {
     use super::*;
 
-    fn create_test_repo() -> SqliteSongRepository {
-        let db_path = PathBuf::from("/tmp/test_song_library.db");
-        let _ = std::fs::remove_file(&db_path);
-        SqliteSongRepository::new(db_path).unwrap()
+    fn create_test_repo() -> (tempfile::TempDir, SqliteSongRepository) {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("test_song_library.db");
+        let repo = SqliteSongRepository::new(db_path).unwrap();
+        (dir, repo)
     }
 
     #[test]
     fn test_upsert_and_get_song() {
-        let repo = create_test_repo();
+        let (_dir, repo) = create_test_repo();
 
         let metadata = SongMetadata {
             name: "Test Song".to_string(),
@@ -946,7 +947,7 @@ mod tests {
 
     #[test]
     fn test_remove_song() {
-        let repo = create_test_repo();
+        let (_dir, repo) = create_test_repo();
 
         let metadata = SongMetadata {
             name: "Test Song".to_string(),
@@ -969,7 +970,7 @@ mod tests {
 
     #[test]
     fn test_update_stats() {
-        let repo = create_test_repo();
+        let (_dir, repo) = create_test_repo();
 
         let metadata = SongMetadata {
             name: "Test Song".to_string(),
@@ -996,7 +997,7 @@ mod tests {
 
     #[test]
     fn test_list_songs_with_sort() {
-        let repo = create_test_repo();
+        let (_dir, repo) = create_test_repo();
 
         let metadata1 = SongMetadata {
             name: "Alpha Song".to_string(),
@@ -1038,7 +1039,7 @@ mod tests {
 
     #[test]
     fn test_song_count() {
-        let repo = create_test_repo();
+        let (_dir, repo) = create_test_repo();
 
         assert_eq!(repo.song_count().unwrap(), 0);
 

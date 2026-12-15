@@ -102,11 +102,11 @@ impl LiveScoreTracker {
             TimingQuality::Miss => self.miss_count += 1,
         }
 
+        let milestone = self.streak.update(quality);
+
         let base_points = quality.base_points();
         let points = base_points * self.streak.multiplier() as u64;
         self.current_score += points;
-
-        let milestone = self.streak.update(quality);
 
         (points, milestone)
     }
