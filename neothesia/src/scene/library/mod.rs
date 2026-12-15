@@ -73,6 +73,7 @@ impl PlyScene for PlySongLibraryScene {
                     Ok(midi_file) => {
                         let mut song = Song::new(midi_file);
                         song.song_id = Some(entry.id);
+                        song.path = Some(entry.file_path.clone());
                         self.pending_event = Some(NeothesiaEvent::ShowSongSelected { song, entry });
                     }
                     Err(e) => {

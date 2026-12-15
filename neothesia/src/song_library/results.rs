@@ -1,5 +1,19 @@
-use super::database::{Result, SongRepository};
+use super::database::{DatabaseError, Result, SongRepository};
+use super::parser::{MidiFileParser, MidiParser};
+use std::path::Path;
 use crate::scoring_data::ScoreData;
+
+/// Find the library id for `path`, indexing the file first if it is not yet known.
+pub fn resolve_song_id(repo: &dyn SongRepository, path: &Path) -> Result<i64> {
+    if let Some(id) = repo.find_song_id_by_path(path)? {
+        return Ok(id);
+    }
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let metadata = MidiFileParser
+        .parse_metadata(&canonical)
+        .map_err(|e| DatabaseError::InitializationFailed(e.to_string()))?;
+    repo.upsert_song(&metadata, &canonical)
+}
 
 /// Persist a finished play-through: high score entry plus play stats.
 pub fn record_result(repo: &dyn SongRepository, song_id: i64, score: &ScoreData) -> Result<()> {
@@ -22,7 +36,6 @@ mod tests {
     use super::*;
     use crate::song_library::database::SqliteSongRepository;
     use crate::song_library::models::SongMetadata;
-    use std::path::Path;
 
     fn repo_with_song() -> (tempfile::TempDir, SqliteSongRepository, i64) {
         let dir = tempfile::tempdir().unwrap();
@@ -48,6 +61,24 @@ mod tests {
             max_streak: 20,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn resolve_song_id_indexes_unknown_file_then_reuses_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = SqliteSongRepository::new(dir.path().join("lib.db")).unwrap();
+        let mid = dir.path().join("t.mid");
+        std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../test.mid"), &mid).unwrap();
+        let id = resolve_song_id(&repo, &mid).unwrap();
+        assert_eq!(resolve_song_id(&repo, &mid).unwrap(), id);
+        assert_eq!(repo.song_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn resolve_song_id_fails_for_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = SqliteSongRepository::new(dir.path().join("lib.db")).unwrap();
+        assert!(resolve_song_id(&repo, &dir.path().join("none.mid")).is_err());
     }
 
     #[test]

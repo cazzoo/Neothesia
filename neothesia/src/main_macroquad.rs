@@ -146,17 +146,21 @@ impl MacroquadNeothesia {
             }
             NeothesiaEvent::ShowScore { song, score_data } => {
                 self.context.resume_playback_time = None;
-                match song.song_id {
-                    Some(id) => {
-                        if let Err(e) = crate::song_library::results::record_result(
-                            &self.context.song_library_db,
-                            id,
-                            &score_data,
-                        ) {
-                            log::warn!("Failed to save score for song {id}: {e}");
-                        }
+                let repo = &self.context.song_library_db;
+                let id = match (song.song_id, song.path.as_deref()) {
+                    (Some(id), _) => Some(id),
+                    (None, Some(path)) => crate::song_library::results::resolve_song_id(repo, path)
+                        .map_err(|e| log::warn!("Could not resolve song in library: {e}"))
+                        .ok(),
+                    (None, None) => {
+                        log::info!("Song has no file path; score not saved");
+                        None
                     }
-                    None => log::info!("Song is not in the library; score not saved"),
+                };
+                if let Some(id) = id {
+                    if let Err(e) = crate::song_library::results::record_result(repo, id, &score_data) {
+                        log::warn!("Failed to save score for song {id}: {e}");
+                    }
                 }
                 self.current_scene = Box::new(PlyScoreScene::new(song, score_data)) as Box<dyn PlyScene>;
             }

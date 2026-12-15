@@ -162,6 +162,7 @@ impl MacroquadContext {
 
         let mut song = crate::Song::new(midi);
         song.song_id = Some(song_id);
+        song.path = Some(entry.file_path.clone());
         Some(song)
     }
 
