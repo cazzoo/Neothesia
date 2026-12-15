@@ -348,6 +348,16 @@ pub struct DevicesConfigV1 {
 
     #[serde(default = "default_separate_channels")]
     pub separate_channels: bool,
+
+    #[serde(default)]
+    pub known_devices: Vec<KnownDeviceV1>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct KnownDeviceV1 {
+    pub id: String,
+    pub enabled: bool,
+    pub game_sound: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -361,6 +371,7 @@ impl Default for DevicesConfig {
             output: default_output(),
             input: None,
             separate_channels: default_separate_channels(),
+            known_devices: Vec::new(),
         })
     }
 }

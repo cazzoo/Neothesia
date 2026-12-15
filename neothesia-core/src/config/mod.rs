@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 mod model;
 
-pub use model::ColorSchemaV1;
+pub use model::{ColorSchemaV1, KnownDeviceV1};
 use model::{
     AppearanceConfig, AppearanceConfigV1, DevicesConfig, DevicesConfigV1, FilterState, History,
     HistoryV1, LayoutConfig, LayoutConfigV1, Model, PianoThemeConfig, PlaybackConfig, PlaybackConfigV1,
@@ -181,6 +181,18 @@ impl Config {
 
     pub fn set_output(&mut self, output: Option<String>) {
         self.devices.output = output;
+    }
+
+    pub fn known_devices(&self) -> &[KnownDeviceV1] {
+        &self.devices.known_devices
+    }
+
+    pub fn set_known_devices(&mut self, v: Vec<KnownDeviceV1>) {
+        self.devices.known_devices = v;
+    }
+
+    pub fn legacy_input(&self) -> Option<&str> {
+        self.devices.input.as_deref()
     }
 
     pub fn input(&self) -> Option<&str> {
@@ -457,6 +469,54 @@ impl Config {
         {
             std::fs::create_dir_all(path.parent().unwrap()).ok();
             std::fs::write(path, s).ok();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(src: &str) -> Config {
+        let model: Model = ron_options().from_str(src).unwrap();
+        model.build()
+    }
+
+    #[test]
+    fn old_config_without_known_devices_loads() {
+        let cfg = parse(
+            r#"(devices: V1(output: Some("Out"), input: Some("Piano"), separate_channels: false))"#,
+        );
+        assert!(cfg.known_devices().is_empty());
+        assert_eq!(cfg.legacy_input(), Some("Piano"));
+    }
+
+    #[test]
+    fn known_devices_roundtrip() {
+        let mut cfg = Config::from_model_default();
+        let v = vec![
+            KnownDeviceV1 {
+                id: "A".into(),
+                enabled: true,
+                game_sound: false,
+            },
+            KnownDeviceV1 {
+                id: "B #2".into(),
+                enabled: false,
+                game_sound: true,
+            },
+        ];
+        cfg.set_known_devices(v.clone());
+        let s = ron_options()
+            .to_string(&Model::from_config(cfg))
+            .unwrap();
+        let back = parse(&s);
+        assert_eq!(back.known_devices(), v.as_slice());
+    }
+
+    impl Config {
+        fn from_model_default() -> Self {
+            Model::default().build()
         }
     }
 }
