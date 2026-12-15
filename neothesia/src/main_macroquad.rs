@@ -145,6 +145,18 @@ impl MacroquadNeothesia {
             }
             NeothesiaEvent::ShowScore { song, score_data } => {
                 self.context.resume_playback_time = None;
+                match song.song_id {
+                    Some(id) => {
+                        if let Err(e) = crate::song_library::results::record_result(
+                            &self.context.song_library_db,
+                            id,
+                            &score_data,
+                        ) {
+                            log::warn!("Failed to save score for song {id}: {e}");
+                        }
+                    }
+                    None => log::info!("Song is not in the library; score not saved"),
+                }
                 self.current_scene = Box::new(PlyScoreScene::new(song, score_data)) as Box<dyn PlyScene>;
             }
             NeothesiaEvent::MidiInput { channel, message } => {

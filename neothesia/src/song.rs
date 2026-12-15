@@ -96,14 +96,25 @@ impl Song {
 
     pub fn from_env_macroquad(ctx: &MacroquadContext) -> Option<Self> {
         let args: Vec<String> = std::env::args().collect();
-        let midi_file = if args.len() > 1 {
-            midi_file::MidiFile::new(&args[1]).ok()
+        let (midi_file, path) = if args.len() > 1 {
+            (midi_file::MidiFile::new(&args[1]).ok(), None)
         } else if let Some(last) = ctx.config.last_opened_song() {
-            midi_file::MidiFile::new(last).ok()
+            (midi_file::MidiFile::new(last).ok(), Some(last.clone()))
         } else {
-            None
+            (None, None)
         };
 
-        Some(Self::new(midi_file?))
+        let mut song = Self::new(midi_file?);
+        if let Some(path) = path {
+            use crate::song_library::SongRepository;
+            song.song_id = ctx
+                .song_library_db
+                .find_song_id_by_path(&path)
+                .unwrap_or_else(|e| {
+                    log::warn!("Could not look up last opened song in library: {e}");
+                    None
+                });
+        }
+        Some(song)
     }
 }

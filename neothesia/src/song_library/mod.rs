@@ -2,6 +2,7 @@ pub mod background_scan;
 pub mod database;
 pub mod models;
 pub mod parser;
+pub mod results;
 pub mod scanner;
 
 pub use database::{SongRepository, SqliteSongRepository, DatabaseError};

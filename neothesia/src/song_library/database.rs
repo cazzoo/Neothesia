@@ -47,6 +47,7 @@ pub trait SongRepository: Send + Sync {
     ) -> Result<()>;
     fn get_high_scores(&self, song_id: i64, limit: i64) -> Result<Vec<HighScoreEntry>>;
     fn get_best_score(&self, song_id: i64) -> Result<Option<HighScoreEntry>>;
+    fn find_song_id_by_path(&self, path: &Path) -> Result<Option<i64>>;
     fn scan_directories(&self, _directories: &[PathBuf]) -> Result<usize> {
         Ok(0)
     }
@@ -878,6 +879,28 @@ impl SongRepository for SqliteSongRepository {
         Ok(entries)
     }
 
+    fn find_song_id_by_path(&self, path: &Path) -> Result<Option<i64>> {
+        let conn = self.get_connection()?;
+        let mut candidates = vec![path.to_path_buf()];
+        if let Ok(canonical) = std::fs::canonicalize(path)
+            && canonical != path
+        {
+            candidates.push(canonical);
+        }
+        for candidate in candidates {
+            match conn.query_row(
+                "SELECT id FROM songs WHERE file_path = ?1",
+                params![candidate.to_string_lossy().to_string()],
+                |row| row.get::<_, i64>(0),
+            ) {
+                Ok(id) => return Ok(Some(id)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(None)
+    }
+
     fn get_best_score(&self, song_id: i64) -> Result<Option<HighScoreEntry>> {
         let conn = self.get_connection()?;
 
@@ -970,6 +993,27 @@ mod tests {
 
         let song = repo.get_song(song_id).unwrap();
         assert!(song.is_none());
+    }
+
+    #[test]
+    fn find_song_id_by_path_matches_upserted_song() {
+        let (_dir, repo) = create_test_repo();
+        let metadata = SongMetadata {
+            name: "Test Song".to_string(),
+            duration_secs: 180,
+            track_count: 3,
+            note_count: 1000,
+            tempo_changes: 5,
+            genre: None,
+            labels: Vec::new(),
+        };
+        let path = Path::new("/test/path.mid");
+        let id = repo.upsert_song(&metadata, path).unwrap();
+        assert_eq!(repo.find_song_id_by_path(path).unwrap(), Some(id));
+        assert_eq!(
+            repo.find_song_id_by_path(Path::new("/test/other.mid")).unwrap(),
+            None
+        );
     }
 
     #[test]
