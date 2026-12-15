@@ -481,7 +481,10 @@ impl PlyPlayingScene {
     }
 
     pub fn new_resumed(song: Song, resume_time: f32, session: &crate::common::SessionConfig) -> Self {
+        let wait_mode = song.config.wait_mode;
         let mut scene = Self::new(song, session);
+        scene.wait_mode = wait_mode;
+        scene.song.config.wait_mode = wait_mode;
         scene.playback_time = resume_time;
         scene.paused = true; // Start paused, user can unpause when ready
         scene
@@ -1284,6 +1287,10 @@ impl PlyPlayingScene {
         if settings_dist <= settings_r {
             self.paused = true;
             ctx.resume_playback_time = Some(self.playback_time);
+            // Persist scene-local speed so new_resumed restores it (wait mode
+            // travels in the song config clone below).
+            ctx.session.speed = self.speed_multiplier;
+            self.song.config.wait_mode = self.wait_mode;
             ctx.resume_song = Some(self.song.clone());
             return Some(NeothesiaEvent::ShowSettings);
         }
