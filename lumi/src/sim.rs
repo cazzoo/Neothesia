@@ -34,6 +34,9 @@ pub struct SimDevice {
     pub octave: i32,
     /// When false the device never sends config updates (octave unreported).
     pub report_octave: bool,
+    /// When false a factory octave *command* is applied silently (no config
+    /// update), but a config request / factory sync still reports the real value.
+    pub echo_octave_set: bool,
     /// Delay of the topology/version reply.
     pub topology_delay: Duration,
     /// Everything the host sent (even while silent), with arrival time.
@@ -54,6 +57,7 @@ impl SimDevice {
             drop_data_acks: 0,
             octave: 0,
             report_octave: true,
+            echo_octave_set: true,
             topology_delay: Duration::ZERO,
             log: Vec::new(),
             outbox: Vec::new(),
@@ -222,7 +226,7 @@ impl SimDevice {
             }
             Rx::ConfigSet(4, v) => {
                 self.octave = v;
-                if self.report_octave {
+                if self.report_octave && self.echo_octave_set {
                     let fr = self.config_update();
                     self.outbox.push((now, fr));
                 }

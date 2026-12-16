@@ -379,50 +379,67 @@ pub enum ColourModeV1 {
     Night,
 }
 
+/// Accepts both `Some(x)` / `None` and (files written before device-side
+/// fields became optional) a bare `x`, which counts as `Some(x)`.
+fn opt_or_plain<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OptOrPlain<T> {
+        Opt(Option<T>),
+    }
+    let OptOrPlain::Opt(v) = OptOrPlain::<T>::deserialize(d)?;
+    Ok(v)
+}
+
+/// Settings of one LUMI. The device-side fields (`light_brightness`,
+/// `menu_colour_mode`, strike/pressure sensitivity, `fixed_velocity`) are
+/// `None` until the user touches them: `None` is never pushed to the device,
+/// so its own calibration is left alone.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct LumiSettingsV1 {
     #[serde(default)]
     pub octave_mode: OctaveModeV1,
     /// 0..=100
-    #[serde(default = "default_lumi_light_brightness")]
-    pub light_brightness: u8,
+    #[serde(default, deserialize_with = "opt_or_plain")]
+    pub light_brightness: Option<u8>,
     /// 500..=3000
     #[serde(default = "default_lumi_hint_lead_ms")]
     pub hint_lead_ms: u16,
-    #[serde(default)]
-    pub menu_colour_mode: ColourModeV1,
+    #[serde(default, deserialize_with = "opt_or_plain")]
+    pub menu_colour_mode: Option<ColourModeV1>,
     /// 0..=127
-    #[serde(default = "default_lumi_sensitivity")]
-    pub strike_sensitivity: u8,
+    #[serde(default, deserialize_with = "opt_or_plain")]
+    pub strike_sensitivity: Option<u8>,
     /// 0..=127
-    #[serde(default = "default_lumi_sensitivity")]
-    pub pressure_sensitivity: u8,
-    /// `None` = off, else the fixed velocity 1..=127.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "opt_or_plain")]
+    pub pressure_sensitivity: Option<u8>,
+    /// `None` = untouched, `Some(0)` = explicitly off, `Some(1..=127)` = on with that velocity.
+    #[serde(default, deserialize_with = "opt_or_plain")]
     pub fixed_velocity: Option<u8>,
 }
 
-fn default_lumi_light_brightness() -> u8 {
-    100
-}
+/// Value shown by the UI for a control that has not been touched yet.
+pub const LUMI_UI_BRIGHTNESS: u8 = 100;
+pub const LUMI_UI_SENSITIVITY: u8 = 64;
+pub const LUMI_UI_FIXED_VELOCITY: u8 = 100;
 
 fn default_lumi_hint_lead_ms() -> u16 {
     1500
-}
-
-fn default_lumi_sensitivity() -> u8 {
-    64
 }
 
 impl Default for LumiSettingsV1 {
     fn default() -> Self {
         Self {
             octave_mode: OctaveModeV1::default(),
-            light_brightness: default_lumi_light_brightness(),
+            light_brightness: None,
             hint_lead_ms: default_lumi_hint_lead_ms(),
-            menu_colour_mode: ColourModeV1::default(),
-            strike_sensitivity: default_lumi_sensitivity(),
-            pressure_sensitivity: default_lumi_sensitivity(),
+            menu_colour_mode: None,
+            strike_sensitivity: None,
+            pressure_sensitivity: None,
             fixed_velocity: None,
         }
     }
@@ -431,11 +448,11 @@ impl Default for LumiSettingsV1 {
 impl LumiSettingsV1 {
     /// Clamp every field into its documented range.
     pub fn clamped(mut self) -> Self {
-        self.light_brightness = self.light_brightness.min(100);
+        self.light_brightness = self.light_brightness.map(|v| v.min(100));
         self.hint_lead_ms = self.hint_lead_ms.clamp(500, 3000);
-        self.strike_sensitivity = self.strike_sensitivity.min(127);
-        self.pressure_sensitivity = self.pressure_sensitivity.min(127);
-        self.fixed_velocity = self.fixed_velocity.map(|v| v.clamp(1, 127));
+        self.strike_sensitivity = self.strike_sensitivity.map(|v| v.min(127));
+        self.pressure_sensitivity = self.pressure_sensitivity.map(|v| v.min(127));
+        self.fixed_velocity = self.fixed_velocity.map(|v| v.min(127));
         self
     }
 }

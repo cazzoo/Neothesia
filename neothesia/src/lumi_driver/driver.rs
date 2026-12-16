@@ -3,19 +3,28 @@
 //! LUMI it drives (the first connected one, in Devices-page order).
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use devices::{DeviceEvent, DeviceId, DeviceInfo, DeviceKind, DeviceSettings};
 use lumi::factory::{
-    factory_brightness, factory_colour_mode, factory_fixed_velocity, factory_pressure_sensitivity,
-    factory_strike_sensitivity, ColourMode,
+    factory_brightness, factory_colour_mode, factory_fixed_velocity, factory_octave,
+    factory_pressure_sensitivity, factory_strike_sensitivity, ColourMode,
 };
 use lumi::{LumiSession, SessionState};
 use neothesia_core::config::{ColourModeV1, LumiSettingsV1, OctaveModeV1};
 
 use super::{light_frame, LightInputs, OctaveModel, OctavePlanner, UpcomingNote};
 
-const FALLBACK_LIMITS: (i8, i8) = (-4, 4);
+/// Octave limits assumed until the device reports its own (SYSEX.txt: -4..+5).
+const FALLBACK_LIMITS: (i8, i8) = (-4, 5);
+/// After a factory octave command: ask the device for its octave after this long ...
+const CONFIRM_REQUEST_AFTER: Duration = Duration::from_millis(300);
+/// ... and trust our own target if nothing confirmed it after this long.
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(1);
+/// Manual mode: how often the device is asked for its octave while a song runs.
+const MANUAL_POLL: Duration = Duration::from_secs(1);
+/// A jump of the song clock larger than this (seek, loop wrap, speed change) resets the planner.
+const SEEK_JUMP: f32 = 0.5;
 /// Seconds the "LUMI octave" banner shows before an automatic shift.
 pub const SHIFT_ANNOUNCE: f32 = 1.0;
 const UNAVAILABLE: &str = "LUMI lights unavailable — notes still work";
@@ -50,7 +59,7 @@ impl DriverSettings {
     pub fn from_config(s: &LumiSettingsV1) -> Self {
         Self {
             auto_octave: s.octave_mode == OctaveModeV1::Auto,
-            brightness: s.light_brightness.min(100) as f32 / 100.0,
+            brightness: s.light_brightness.unwrap_or(100).min(100) as f32 / 100.0,
             lead: s.hint_lead_ms.clamp(500, 3000) as f32 / 1000.0,
             model: OctaveModel::default(),
         }
@@ -58,31 +67,38 @@ impl DriverSettings {
 }
 
 /// Factory messages that bring a LUMI from `old` (what it was last given; `None` =
-/// nothing yet, push everything) to `new`.
+/// nothing yet) to `new`. Only fields that are `Some` in `new` and differ from
+/// `old` are pushed: an untouched (`None`) field is never sent.
 pub fn settings_messages(old: Option<&LumiSettingsV1>, new: &LumiSettingsV1) -> Vec<Vec<u8>> {
+    fn changed<T: PartialEq + Copy>(
+        old: Option<&LumiSettingsV1>,
+        new: Option<T>,
+        f: impl Fn(&LumiSettingsV1) -> Option<T>,
+    ) -> Option<T> {
+        new.filter(|n| old.and_then(f) != Some(*n))
+    }
     let mut out = Vec::new();
-    if old.is_none_or(|o| o.menu_colour_mode != new.menu_colour_mode) {
-        out.push(factory_colour_mode(match new.menu_colour_mode {
+    if let Some(m) = changed(old, new.menu_colour_mode, |o| o.menu_colour_mode) {
+        out.push(factory_colour_mode(match m {
             ColourModeV1::Rainbow => ColourMode::Rainbow,
             ColourModeV1::Single => ColourMode::Single,
             ColourModeV1::Piano => ColourMode::Piano,
             ColourModeV1::Night => ColourMode::Night,
         }));
     }
-    if old.is_none_or(|o| o.light_brightness != new.light_brightness) {
-        out.push(factory_brightness(new.light_brightness));
+    if let Some(b) = changed(old, new.light_brightness, |o| o.light_brightness) {
+        out.push(factory_brightness(b));
     }
-    if old.is_none_or(|o| o.strike_sensitivity != new.strike_sensitivity) {
-        out.push(factory_strike_sensitivity(new.strike_sensitivity));
+    if let Some(v) = changed(old, new.strike_sensitivity, |o| o.strike_sensitivity) {
+        out.push(factory_strike_sensitivity(v));
     }
-    if old.is_none_or(|o| o.pressure_sensitivity != new.pressure_sensitivity) {
-        out.push(factory_pressure_sensitivity(new.pressure_sensitivity));
+    if let Some(v) = changed(old, new.pressure_sensitivity, |o| o.pressure_sensitivity) {
+        out.push(factory_pressure_sensitivity(v));
     }
-    if old.is_none_or(|o| o.fixed_velocity != new.fixed_velocity) {
-        match new.fixed_velocity {
-            Some(v) => out.extend(factory_fixed_velocity(true, v)),
-            // Off: only the disable message.
-            None => out.push(factory_fixed_velocity(false, 0)[0].clone()),
+    if let Some(v) = changed(old, new.fixed_velocity, |o| o.fixed_velocity) {
+        match v {
+            0 => out.push(factory_fixed_velocity(false, 0)[0].clone()),
+            v => out.extend(factory_fixed_velocity(true, v)),
         }
     }
     out
@@ -110,7 +126,15 @@ pub struct LumiDriver {
     song_active: bool,
     planner: Option<OctavePlanner>,
     planner_limits: (i8, i8),
-    assumed_octave: i8,
+    /// Octave we commanded and trust over the device's reports until it confirms.
+    forced_octave: Option<i8>,
+    /// `(sent at, octave requested yet)` while a commanded octave awaits confirmation.
+    awaiting: Option<(Instant, bool)>,
+    /// The LUMI's own octave before we shifted it (restored when the song ends).
+    initial_octave: Option<i8>,
+    octave_changed: bool,
+    last_poll: Option<Instant>,
+    last_view_now: Option<f32>,
     pending_dir: Option<i8>,
     manual_hint: Option<i8>,
     incoming: Vec<Vec<u8>>,
@@ -141,7 +165,12 @@ impl LumiDriver {
             song_active: false,
             planner: None,
             planner_limits: FALLBACK_LIMITS,
-            assumed_octave: 0,
+            forced_octave: None,
+            awaiting: None,
+            initial_octave: None,
+            octave_changed: false,
+            last_poll: None,
+            last_view_now: None,
             pending_dir: None,
             manual_hint: None,
             incoming: Vec::new(),
@@ -245,15 +274,30 @@ impl LumiDriver {
         self.active = Some(id);
         self.planner = None;
         self.pending_dir = None;
+        self.forced_octave = None;
+        self.awaiting = None;
+        self.initial_octave = None;
+        self.octave_changed = false;
+        self.last_poll = None;
+        self.last_view_now = None;
+    }
+
+    /// Queue the factory command that puts the LUMI back on the octave it had
+    /// before this song, if we shifted it.
+    fn restore_octave(&mut self, id: &DeviceId) {
+        if let (true, Some(initial)) = (self.octave_changed, self.initial_octave) {
+            self.factory_out.push((id.clone(), factory_octave(initial)));
+        }
+        self.octave_changed = false;
     }
 
     pub fn begin_song(&mut self, now: Instant) {
         self.song_active = true;
         self.start_time = Some(now);
         self.notice_given = false;
-        self.assumed_octave = 0;
         // Finish a previous run first: its endAPIMode must not be lost to the restart.
         if let (Some(mut old), Some(id)) = (self.session.take(), self.active.take()) {
+            self.restore_octave(&id);
             old.end(now);
             let msgs = old.poll(now, &[]);
             self.flushed.extend(msgs.into_iter().map(|m| (id.clone(), m)));
@@ -267,6 +311,11 @@ impl LumiDriver {
         self.start_time = None;
         self.pending_dir = None;
         self.manual_hint = None;
+        self.awaiting = None;
+        self.forced_octave = None;
+        if let Some(id) = self.active.clone() {
+            self.restore_octave(&id);
+        }
         if let Some(s) = &mut self.session {
             s.end(now);
         }
@@ -277,11 +326,7 @@ impl LumiDriver {
         if !self.lights_available() {
             return None;
         }
-        let lo = super::lights::BASE_NOTE
-            + match self.settings.model {
-                OctaveModel::NotesIncludeShift => 12 * self.current_octave() as i32,
-                OctaveModel::NotesFixed => 0,
-            };
+        let lo = range_low(self.current_octave(), self.settings.model);
         let hi = lo + super::lights::KEY_COUNT as i32 - 1;
         (lo >= 0 && hi <= 127).then_some((lo as u8, hi as u8))
     }
@@ -314,12 +359,10 @@ impl LumiDriver {
             )
     }
 
-    /// Octave the LUMI is on: reported by the device, else our own last command.
+    /// Octave the LUMI is on: our own command until the device confirms it,
+    /// else the device's report, else 0.
     pub fn current_octave(&self) -> i8 {
-        self.session
-            .as_ref()
-            .and_then(LumiSession::octave)
-            .map_or(self.assumed_octave, |(v, _, _)| v)
+        effective_octave(self.forced_octave, self.session.as_ref())
     }
 
     /// True when `note` has no key at the current LUMI octave.
@@ -345,11 +388,37 @@ impl LumiDriver {
 
         if let Some(session) = &mut self.session {
             if self.song_active {
-                let octave = session
-                    .octave()
-                    .map_or(self.assumed_octave, |(v, _, _)| v);
+                let reported = session.octave();
+                if self.initial_octave.is_none() && self.forced_octave.is_none() {
+                    self.initial_octave = reported.map(|(v, _, _)| v);
+                }
+                // Confirmation of a commanded octave: the device reports it, or we give up waiting.
+                if let Some(target) = self.forced_octave {
+                    if reported.is_some_and(|(v, _, _)| v == target) {
+                        self.forced_octave = None;
+                        self.awaiting = None;
+                    } else if let Some((since, requested)) = self.awaiting {
+                        let waited = now.saturating_duration_since(since);
+                        if waited >= CONFIRM_TIMEOUT {
+                            self.awaiting = None; // trust our target from here on
+                        } else if !requested && waited >= CONFIRM_REQUEST_AFTER {
+                            session.request_octave();
+                            self.awaiting = Some((since, true));
+                        }
+                    }
+                }
+                let octave = effective_octave(self.forced_octave, Some(&*session));
                 let limits = session.octave().map_or(FALLBACK_LIMITS, |(_, lo, hi)| (lo, hi));
                 self.manual_hint = None;
+
+                // Seek / loop wrap / speed change: forget the plan made for the old passage.
+                if self.last_view_now.is_some_and(|t| (song.now - t).abs() > SEEK_JUMP) {
+                    if let Some(p) = &mut self.planner {
+                        p.reset();
+                    }
+                    self.pending_dir = None;
+                }
+                self.last_view_now = Some(song.now);
 
                 if self.settings.auto_octave {
                     if self.planner.is_none() || self.planner_limits != limits {
@@ -362,20 +431,33 @@ impl LumiDriver {
                             self.pending_dir = Some((target - octave).signum());
                         }
                         if let Some(target) = p.due(song.now) {
+                            if self.initial_octave.is_none() {
+                                self.initial_octave = Some(reported.map_or(0, |(v, _, _)| v));
+                            }
                             session.set_octave(target);
-                            self.assumed_octave = target;
+                            self.octave_changed = true;
+                            self.forced_octave = Some(target);
+                            self.awaiting = Some((now, false));
                             self.pending_dir = None;
                         }
                     }
                 } else {
                     self.pending_dir = None;
+                    // The octave buttons are on the device: ask for its octave once a second.
+                    if matches!(session.state(), SessionState::Ready)
+                        && self.last_poll.is_none_or(|t| now.saturating_duration_since(t) >= MANUAL_POLL)
+                    {
+                        session.request_octave();
+                        self.last_poll = Some(now);
+                    }
+                    let low = range_low(octave, self.settings.model);
                     self.manual_hint = song
                         .notes
                         .iter()
                         .filter(|n| n.end > song.now)
                         .filter(|n| super::key_for_note(n.note, octave, self.settings.model).is_none())
                         .min_by(|a, b| a.start.total_cmp(&b.start))
-                        .map(|n| if (n.note as i32) < super::lights::BASE_NOTE + 12 * octave as i32 { -1 } else { 1 });
+                        .map(|n| if (n.note as i32) < low { -1 } else { 1 });
                 }
 
                 let frame = light_frame(
@@ -408,6 +490,12 @@ impl LumiDriver {
             }
             if !self.song_active && matches!(session.state(), SessionState::Ended | SessionState::Failed(_)) && out.is_empty() {
                 // endAPIMode (if any) has been flushed; release the session.
+                // The program renderer forces the menu brightness to 100 on init: put the user's back.
+                if matches!(session.state(), SessionState::Ended) {
+                    if let Some(b) = self.configs.get(&id).and_then(|c| c.light_brightness) {
+                        flushed.push((id.clone(), factory_brightness(b)));
+                    }
+                }
                 self.session = None;
                 self.active = None;
                 super::panic_hook::set_target(None);
@@ -416,6 +504,21 @@ impl LumiDriver {
         flushed.extend(out.into_iter().map(|m| (id.clone(), m)));
         flushed
     }
+}
+
+/// Lowest MIDI note of the LUMI's keys at `octave`.
+fn range_low(octave: i8, model: OctaveModel) -> i32 {
+    super::lights::BASE_NOTE
+        + match model {
+            OctaveModel::NotesIncludeShift => 12 * octave as i32,
+            OctaveModel::NotesFixed => 0,
+        }
+}
+
+fn effective_octave(forced: Option<i8>, session: Option<&LumiSession>) -> i8 {
+    forced
+        .or_else(|| session.and_then(LumiSession::octave).map(|(v, _, _)| v))
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -576,40 +679,205 @@ mod tests {
     }
 
     #[test]
-    fn settings_change_emits_factory_commands() {
+    fn untouched_settings_push_nothing_and_only_the_changed_field_is_sent() {
         let mut h = Harness::new(&["LUMI Keys"]);
         let base = LumiSettingsV1::default();
         h.driver.set_config(&lumi_id(), Some(base.clone()));
-        let first = h.driver.update(h.now, &SongView::default());
-        // Everything is pushed once on first sight: colour, brightness, strike, pressure, fixed-velocity off.
-        assert_eq!(first.len(), 5);
-        assert!(h.driver.update(h.now, &SongView::default()).is_empty(), "nothing more");
+        assert!(h.driver.update(h.now, &SongView::default()).is_empty(), "defaults are never pushed");
 
+        // Touching one control pushes only that one.
         let mut changed = base.clone();
-        changed.strike_sensitivity = 90;
+        changed.strike_sensitivity = Some(90);
         h.driver.set_config(&lumi_id(), Some(changed.clone()));
         let out = h.driver.update(h.now, &SongView::default());
         assert_eq!(out, vec![(lumi_id(), lumi::factory::factory_strike_sensitivity(90))]);
+        assert!(h.driver.update(h.now, &SongView::default()).is_empty(), "nothing more");
 
-        // Fixed velocity on: enable + value; off again: only the disable message.
+        // Another field: again only that one.
+        changed.menu_colour_mode = Some(ColourModeV1::Night);
+        h.driver.set_config(&lumi_id(), Some(changed.clone()));
+        let out = h.driver.update(h.now, &SongView::default());
+        assert_eq!(out, vec![(lumi_id(), lumi::factory::factory_colour_mode(ColourMode::Night))]);
+
+        // Fixed velocity on: enable + value; explicit off (Some(0)): only the disable message.
         changed.fixed_velocity = Some(100);
         h.driver.set_config(&lumi_id(), Some(changed.clone()));
         let out: Vec<_> = h.driver.update(h.now, &SongView::default()).into_iter().map(|o| o.1).collect();
         assert_eq!(out, lumi::factory::factory_fixed_velocity(true, 100).to_vec());
-        changed.fixed_velocity = None;
+        changed.fixed_velocity = Some(0);
         h.driver.set_config(&lumi_id(), Some(changed));
         let out: Vec<_> = h.driver.update(h.now, &SongView::default()).into_iter().map(|o| o.1).collect();
         assert_eq!(out, vec![lumi::factory::factory_fixed_velocity(false, 0)[0].clone()]);
     }
 
     #[test]
-    fn settings_are_pushed_again_after_reconnect() {
+    fn touched_settings_are_pushed_again_after_reconnect() {
         let mut h = Harness::new(&["LUMI Keys"]);
-        h.driver.set_config(&lumi_id(), Some(LumiSettingsV1::default()));
-        h.driver.update(h.now, &SongView::default());
+        let s = LumiSettingsV1 {
+            light_brightness: Some(70),
+            strike_sensitivity: Some(30),
+            ..Default::default()
+        };
+        h.driver.set_config(&lumi_id(), Some(s));
+        assert_eq!(h.driver.update(h.now, &SongView::default()).len(), 2);
         h.driver.on_device_event(&DeviceEvent::Disconnected(lumi_id()));
         h.driver.on_device_event(&DeviceEvent::Connected(info("LUMI Keys", DeviceKind::Lumi)));
-        assert_eq!(h.driver.update(h.now, &SongView::default()).len(), 5);
+        assert_eq!(h.driver.update(h.now, &SongView::default()).len(), 2);
+    }
+
+    #[test]
+    fn brightness_is_pushed_again_after_the_song() {
+        let mut h = Harness::new(&["LUMI Keys"]);
+        let s = LumiSettingsV1 { light_brightness: Some(40), ..Default::default() };
+        h.driver.set_config(&lumi_id(), Some(s));
+        h.driver.update(h.now, &SongView::default());
+        h.driver.begin_song(h.now);
+        h.run(3.0, &SongView::default());
+        h.driver.end_song(h.now);
+        let mut sent = Vec::new();
+        for _ in 0..200 {
+            h.now += Duration::from_millis(10);
+            sent.extend(h.driver.update(h.now, &SongView::default()).into_iter().map(|o| o.1));
+        }
+        let b = lumi::factory::factory_brightness(40);
+        assert_eq!(sent.iter().filter(|m| **m == b).count(), 1, "re-pushed once");
+        // ... and after endAPIMode (the last message of the run).
+        let end_pos = sent.iter().position(|m| *m != b).map(|_| sent.len() - 1);
+        assert_eq!(sent.iter().position(|m| *m == b), end_pos);
+    }
+
+    const NOTES_IN_OCTAVE_1: [(u8, f32); 3] = [(75, 1.0), (78, 2.0), (80, 3.0)];
+
+    fn octave1_view(t: f32) -> SongView {
+        let notes = NOTES_IN_OCTAVE_1
+            .iter()
+            .map(|&(note, start)| UpcomingNote { note, start, end: start + 0.5, colour: [255; 3] })
+            .collect();
+        SongView { now: t, lead: 1.5, notes, ..Default::default() }
+    }
+
+    /// Plays 8 s of a passage that wants octave +1; returns how often the shift was announced.
+    fn play_octave1(h: &mut Harness) -> usize {
+        let mut announced = 0;
+        let mut was = false;
+        for i in 0..800 {
+            h.step(&octave1_view(i as f32 * 0.01));
+            let now = h.driver.pending_shift().is_some();
+            announced += (now && !was) as usize;
+            was = now;
+        }
+        announced
+    }
+
+    #[test]
+    fn shift_is_announced_once_whether_or_not_the_device_echoes() {
+        for (echo, report) in [(true, true), (false, true), (false, false)] {
+            let mut h = Harness::new(&["LUMI Keys"]);
+            h.sims[0].1.echo_octave_set = echo;
+            h.sims[0].1.report_octave = report;
+            h.driver.begin_song(h.now);
+            h.run(3.0, &SongView::default());
+            let announced = play_octave1(&mut h);
+            let sets = h.sims[0].1.count(|r| matches!(r, Rx::ConfigSet(4, _)));
+            assert_eq!(announced, 1, "echo={echo} report={report}");
+            assert_eq!(sets, 1, "one factory command, echo={echo} report={report}");
+            assert_eq!(h.sims[0].1.octave, 1);
+            assert_eq!(h.driver.current_octave(), 1);
+            assert_eq!(h.driver.range(), Some((60, 83)));
+        }
+    }
+
+    #[test]
+    fn driver_uses_its_target_octave_immediately_then_confirms() {
+        let mut h = Harness::new(&["LUMI Keys"]);
+        h.sims[0].1.echo_octave_set = false;
+        h.driver.begin_song(h.now);
+        h.run(3.0, &SongView::default());
+        // Step until the shift is issued.
+        let mut t = 0;
+        while h.sims[0].1.count(|r| matches!(r, Rx::ConfigSet(4, _))) == 0 {
+            h.step(&octave1_view(t as f32 * 0.01));
+            t += 1;
+            assert!(t < 800);
+        }
+        assert_eq!(h.driver.current_octave(), 1, "own target is used at once");
+        assert_eq!(h.sims[0].1.count(|r| matches!(r, Rx::ConfigRequest(4))), 0);
+        let before = h.sims[0].1.count(|r| matches!(r, Rx::ConfigRequest(4)));
+        for _ in 0..40 {
+            h.step(&octave1_view(t as f32 * 0.01));
+            t += 1;
+        }
+        assert_eq!(h.sims[0].1.count(|r| matches!(r, Rx::ConfigRequest(4))), before + 1, "confirmation requested after ~300 ms");
+        assert_eq!(h.driver.current_octave(), 1);
+    }
+
+    #[test]
+    fn octave_is_restored_when_the_song_ends() {
+        for initial in [0, -2] {
+            let mut h = Harness::new(&["LUMI Keys"]);
+            h.sims[0].1.octave = initial;
+            h.driver.begin_song(h.now);
+            h.run(3.0, &SongView::default());
+            play_octave1(&mut h);
+            assert_eq!(h.sims[0].1.octave, 1, "auto octave moved the LUMI");
+            h.driver.end_song(h.now);
+            h.run(2.0, &SongView::default());
+            assert_eq!(h.sims[0].1.octave, initial);
+            // restored before endAPIMode
+            let log: Vec<_> = h.sims[0].1.log.iter().map(|(_, r)| r.clone()).collect();
+            let set = log.iter().rposition(|r| matches!(r, Rx::ConfigSet(4, _))).unwrap();
+            let end = log.iter().rposition(|r| *r == Rx::End).unwrap();
+            assert!(set < end);
+        }
+    }
+
+    #[test]
+    fn nothing_is_restored_when_the_octave_was_never_changed() {
+        let mut h = Harness::new(&["LUMI Keys"]);
+        h.driver.begin_song(h.now);
+        h.run(3.0, &SongView::default());
+        h.driver.end_song(h.now);
+        h.run(2.0, &SongView::default());
+        assert_eq!(h.sims[0].1.count(|r| matches!(r, Rx::ConfigSet(4, _))), 0);
+    }
+
+    #[test]
+    fn manual_mode_polls_the_octave_once_a_second() {
+        let mut h = Harness::new(&["LUMI Keys"]);
+        let s = LumiSettingsV1 { octave_mode: OctaveModeV1::Manual, ..Default::default() };
+        h.driver.set_config(&lumi_id(), Some(s));
+        h.driver.begin_song(h.now);
+        h.run(3.0, &SongView::default());
+        assert!(h.driver.lights_available());
+        let before = h.sims[0].1.count(|r| matches!(r, Rx::ConfigRequest(4)));
+        // The player presses the octave button; the device does not announce it.
+        h.sims[0].1.octave = 2;
+        h.sims[0].1.echo_octave_set = false;
+        h.run(5.0, &SongView::default());
+        let polls = h.sims[0].1.count(|r| matches!(r, Rx::ConfigRequest(4))) - before;
+        assert!((4..=6).contains(&polls), "{polls} polls in 5 s");
+        assert_eq!(h.driver.current_octave(), 2);
+        assert_eq!(h.driver.range(), Some((72, 95)));
+    }
+
+    #[test]
+    fn seek_resets_the_planner() {
+        let mut h = Harness::new(&["LUMI Keys"]);
+        h.driver.begin_song(h.now);
+        h.run(3.0, &SongView::default());
+        // Plan a shift late in the song, then seek back before it fires.
+        h.step(&octave1_view(100.0));
+        h.step(&octave1_view(100.0));
+        assert_eq!(h.driver.pending_shift(), None, "notes at 0..3 s are not near t=100");
+        let far: Vec<_> = NOTES_IN_OCTAVE_1
+            .iter()
+            .map(|&(note, start)| UpcomingNote { note, start: 100.5 + start, end: 101.0 + start, colour: [255; 3] })
+            .collect();
+        h.step(&SongView { now: 100.0, lead: 1.5, notes: far, ..Default::default() });
+        assert_eq!(h.driver.pending_shift(), Some(1));
+        h.step(&SongView { now: 5.0, ..Default::default() });
+        assert_eq!(h.driver.pending_shift(), None, "seek cleared the pending shift");
+        assert_eq!(h.sims[0].1.count(|r| matches!(r, Rx::ConfigSet(4, _))), 0);
     }
 
     #[test]
@@ -617,7 +885,7 @@ mod tests {
         let mut h = Harness::new(&["LUMI Keys"]);
         assert!(h.driver.update(h.now, &SongView::default()).is_empty());
         assert!(h.driver.settings().auto_octave);
-        let s = LumiSettingsV1 { octave_mode: OctaveModeV1::Manual, hint_lead_ms: 2500, light_brightness: 50, ..Default::default() };
+        let s = LumiSettingsV1 { octave_mode: OctaveModeV1::Manual, hint_lead_ms: 2500, light_brightness: Some(50), ..Default::default() };
         h.driver.set_config(&lumi_id(), Some(s));
         let d = h.driver.settings();
         assert!(!d.auto_octave);

@@ -17,6 +17,13 @@ impl OctavePlanner {
         Self { min, max, last_shift: f32::NEG_INFINITY, pending: None, sounding_until: f32::NEG_INFINITY }
     }
 
+    /// Forget pending shifts and the last shift time (the song clock jumped).
+    pub fn reset(&mut self) {
+        self.last_shift = f32::NEG_INFINITY;
+        self.pending = None;
+        self.sounding_until = f32::NEG_INFINITY;
+    }
+
     pub fn plan(&mut self, now: f32, current: i8, notes: &[UpcomingNote]) -> Option<i8> {
         let in_range = |note: u8, oct: i8| {
             let lo = BASE_NOTE + 12 * oct as i32;
@@ -82,6 +89,19 @@ mod tests {
         assert_eq!(p.due(0.5), None);
         assert_eq!(p.due(1.0), Some(1));
         assert_eq!(p.due(1.1), None); // once
+    }
+
+    #[test]
+    fn planner_reset_forgets_pending_and_last_shift() {
+        let mut p = OctavePlanner::new(-4, 4);
+        let notes = [n(75, 1.0, 1.5), n(78, 2.0, 2.5), n(80, 3.0, 3.5)];
+        assert_eq!(p.plan(0.0, 0, &notes), Some(1));
+        p.reset();
+        assert_eq!(p.due(5.0), None, "pending shift dropped");
+        assert_eq!(p.plan(0.0, 0, &notes), Some(1), "re-plans at an earlier time");
+        assert_eq!(p.due(1.0), Some(1));
+        p.reset();
+        assert!(p.plan(1.1, 1, &[n(40, 1.2, 1.5), n(41, 1.3, 1.6)]).is_some(), "no 2 s block after reset");
     }
 
     #[test]

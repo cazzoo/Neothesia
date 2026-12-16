@@ -2,7 +2,10 @@ use crate::settings::interaction::SettingsInteraction;
 use crate::settings::page::SettingsPage;
 use crate::ui::components::{Dropdown, SectionHeader, SettingCard, Slider, ToggleSwitch};
 use ::devices::{DeviceId, DeviceInfo, DeviceKind, DeviceSettings};
-use neothesia_core::config::{ColourModeV1, Config, LumiSettingsV1, OctaveModeV1};
+use neothesia_core::config::{
+    ColourModeV1, Config, LumiSettingsV1, OctaveModeV1, LUMI_UI_BRIGHTNESS,
+    LUMI_UI_FIXED_VELOCITY, LUMI_UI_SENSITIVITY,
+};
 use neothesia_core::design::spacing;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +79,27 @@ fn octave_mode_label(m: OctaveModeV1) -> &'static str {
     }
 }
 
+/// Colour-mode cycle including the untouched "device default" state.
+fn next_colour_choice(m: Option<ColourModeV1>) -> Option<ColourModeV1> {
+    match m {
+        None => Some(ColourModeV1::Piano),
+        Some(ColourModeV1::Single) => None,
+        Some(m) => Some(next_colour_mode(m)),
+    }
+}
+
+fn colour_choice_label(m: Option<ColourModeV1>) -> &'static str {
+    m.map_or("Device default", colour_mode_label)
+}
+
+/// "Name: value" or "Name: device default" while the control is untouched.
+fn value_label(name: &str, v: Option<u8>, unit: &str) -> String {
+    match v {
+        Some(v) => format!("{name}: {v}{unit}"),
+        None => format!("{name}: device default"),
+    }
+}
+
 fn colour_mode_label(m: ColourModeV1) -> &'static str {
     match m {
         ColourModeV1::Rainbow => "Rainbow",
@@ -113,10 +137,10 @@ fn render_lumi_panel(
         next.octave_mode = next_octave_mode(current.octave_mode);
         changed = true;
     }
-    let mut colour = Dropdown::new(x2, row(0.0), col_w, "Menu colour mode", colour_mode_label(current.menu_colour_mode));
+    let mut colour = Dropdown::new(x2, row(0.0), col_w, "Menu colour mode", colour_choice_label(current.menu_colour_mode));
     colour.height = 56.0;
     if colour.render(mx, my, mouse_pressed) {
-        next.menu_colour_mode = next_colour_mode(current.menu_colour_mode);
+        next.menu_colour_mode = next_colour_choice(current.menu_colour_mode);
         changed = true;
     }
 
@@ -126,12 +150,12 @@ fn render_lumi_panel(
     if let Some(v) = slider(
         x1,
         row(1.0),
-        format!("Light brightness: {}%", current.light_brightness),
-        current.light_brightness as f32,
+        value_label("Light brightness", current.light_brightness, "%"),
+        current.light_brightness.unwrap_or(LUMI_UI_BRIGHTNESS) as f32,
         0.0,
         100.0,
     ) {
-        next.light_brightness = v.round() as u8;
+        next.light_brightness = Some(v.round() as u8);
         changed = true;
     }
     if let Some(v) = slider(
@@ -148,32 +172,33 @@ fn render_lumi_panel(
     if let Some(v) = slider(
         x1,
         row(2.0),
-        format!("Strike sensitivity: {}", current.strike_sensitivity),
-        current.strike_sensitivity as f32,
+        value_label("Strike sensitivity", current.strike_sensitivity, ""),
+        current.strike_sensitivity.unwrap_or(LUMI_UI_SENSITIVITY) as f32,
         0.0,
         127.0,
     ) {
-        next.strike_sensitivity = v.round() as u8;
+        next.strike_sensitivity = Some(v.round() as u8);
         changed = true;
     }
     if let Some(v) = slider(
         x2,
         row(2.0),
-        format!("Pressure sensitivity: {}", current.pressure_sensitivity),
-        current.pressure_sensitivity as f32,
+        value_label("Pressure sensitivity", current.pressure_sensitivity, ""),
+        current.pressure_sensitivity.unwrap_or(LUMI_UI_SENSITIVITY) as f32,
         0.0,
         127.0,
     ) {
-        next.pressure_sensitivity = v.round() as u8;
+        next.pressure_sensitivity = Some(v.round() as u8);
         changed = true;
     }
 
-    let on = current.fixed_velocity.is_some();
-    if let Some(v) = ToggleSwitch::new(x1, row(3.0) + 20.0, "Fixed velocity", on).render(mx, my, mouse_pressed) {
-        next.fixed_velocity = v.then_some(current.fixed_velocity.unwrap_or(100));
+    // `None` = untouched (device decides), `Some(0)` = explicitly off.
+    let fixed = current.fixed_velocity.filter(|v| *v > 0);
+    if let Some(v) = ToggleSwitch::new(x1, row(3.0) + 20.0, "Fixed velocity", fixed.is_some()).render(mx, my, mouse_pressed) {
+        next.fixed_velocity = Some(if v { LUMI_UI_FIXED_VELOCITY } else { 0 });
         changed = true;
     }
-    if let Some(fv) = current.fixed_velocity {
+    if let Some(fv) = fixed {
         if let Some(v) = slider(x2, row(3.0), format!("Velocity: {fv}"), fv as f32, 1.0, 127.0) {
             next.fixed_velocity = Some(v.round() as u8);
             changed = true;
@@ -360,6 +385,18 @@ mod tests {
             seen,
             [ColourModeV1::Night, ColourModeV1::Rainbow, ColourModeV1::Single, ColourModeV1::Piano]
         );
+        // The device-default state is part of the colour cycle.
+        let mut c = None;
+        let seen: Vec<_> = (0..5)
+            .map(|_| {
+                c = next_colour_choice(c);
+                c
+            })
+            .collect();
+        assert_eq!(seen[4], None);
+        assert!(seen[..4].iter().all(Option::is_some));
+        assert_eq!(value_label("X", None, "%"), "X: device default");
+        assert_eq!(value_label("X", Some(5), "%"), "X: 5%");
         assert_eq!(next_octave_mode(next_octave_mode(OctaveModeV1::Auto)), OctaveModeV1::Auto);
     }
 

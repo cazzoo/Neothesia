@@ -2,7 +2,10 @@ use std::path::PathBuf;
 
 mod model;
 
-pub use model::{ColorSchemaV1, ColourModeV1, KnownDeviceV1, LumiSettingsV1, OctaveModeV1};
+pub use model::{
+    ColorSchemaV1, ColourModeV1, KnownDeviceV1, LumiSettingsV1, OctaveModeV1, LUMI_UI_BRIGHTNESS,
+    LUMI_UI_FIXED_VELOCITY, LUMI_UI_SENSITIVITY,
+};
 use model::{
     AppearanceConfig, AppearanceConfigV1, DevicesConfig, DevicesConfigV1, FilterState, History,
     HistoryV1, LayoutConfig, LayoutConfigV1, Model, PianoThemeConfig, PlaybackConfig, PlaybackConfigV1,
@@ -521,11 +524,11 @@ mod tests {
                 game_sound: true,
                 lumi: Some(LumiSettingsV1 {
                     octave_mode: OctaveModeV1::Manual,
-                    light_brightness: 40,
+                    light_brightness: Some(40),
                     hint_lead_ms: 2000,
-                    menu_colour_mode: ColourModeV1::Night,
-                    strike_sensitivity: 10,
-                    pressure_sensitivity: 120,
+                    menu_colour_mode: Some(ColourModeV1::Night),
+                    strike_sensitivity: Some(10),
+                    pressure_sensitivity: None,
                     fixed_velocity: Some(90),
                 }),
             },
@@ -548,16 +551,33 @@ mod tests {
         assert_eq!(cfg.lumi_settings("LUMI Keys"), None);
         let d = LumiSettingsV1::default();
         assert_eq!(d.octave_mode, OctaveModeV1::Auto);
-        assert_eq!((d.light_brightness, d.hint_lead_ms), (100, 1500));
-        assert_eq!(d.menu_colour_mode, ColourModeV1::Piano);
-        assert_eq!(d.fixed_velocity, None);
+        assert_eq!((d.light_brightness, d.hint_lead_ms), (None, 1500));
+        assert_eq!(d.menu_colour_mode, None);
+        assert_eq!((d.strike_sensitivity, d.pressure_sensitivity, d.fixed_velocity), (None, None, None));
         // A partial `lumi` struct fills the rest with defaults.
         let cfg = parse(
             r#"(devices: V1(output: None, input: None, separate_channels: false, known_devices: [(id: "L", enabled: true, game_sound: true, lumi: Some(strike_sensitivity: 5))]))"#,
         );
         let s = cfg.lumi_settings("L").unwrap();
-        assert_eq!(s.strike_sensitivity, 5);
-        assert_eq!(s.light_brightness, 100);
+        // Bare values (the pre-Option format) count as touched.
+        assert_eq!(s.strike_sensitivity, Some(5));
+        assert_eq!(s.light_brightness, None);
+        // Full old-format struct with bare values everywhere.
+        let cfg = parse(
+            r#"(devices: V1(output: None, input: None, separate_channels: false, known_devices: [(id: "L", enabled: true, game_sound: true, lumi: Some(octave_mode: Manual, light_brightness: 55, hint_lead_ms: 900, menu_colour_mode: Night, strike_sensitivity: 30, pressure_sensitivity: 40, fixed_velocity: None))]))"#,
+        );
+        let s = cfg.lumi_settings("L").unwrap();
+        assert_eq!(s.octave_mode, OctaveModeV1::Manual);
+        assert_eq!(s.light_brightness, Some(55));
+        assert_eq!(s.menu_colour_mode, Some(ColourModeV1::Night));
+        assert_eq!((s.strike_sensitivity, s.pressure_sensitivity), (Some(30), Some(40)));
+        assert_eq!(s.fixed_velocity, None);
+        // Old `fixed_velocity: Some(90)` and new `Some(..)` forms both load.
+        let cfg = parse(
+            r#"(devices: V1(output: None, input: None, separate_channels: false, known_devices: [(id: "L", enabled: true, game_sound: true, lumi: Some(fixed_velocity: Some(90), light_brightness: Some(20)))]))"#,
+        );
+        let s = cfg.lumi_settings("L").unwrap();
+        assert_eq!((s.fixed_velocity, s.light_brightness), (Some(90), Some(20)));
     }
 
     #[test]
@@ -565,11 +585,11 @@ mod tests {
         let mut cfg = Config::from_model_default();
         let s = LumiSettingsV1 {
             octave_mode: OctaveModeV1::Manual,
-            light_brightness: 55,
+            light_brightness: Some(55),
             hint_lead_ms: 800,
-            menu_colour_mode: ColourModeV1::Rainbow,
-            strike_sensitivity: 33,
-            pressure_sensitivity: 99,
+            menu_colour_mode: Some(ColourModeV1::Rainbow),
+            strike_sensitivity: Some(33),
+            pressure_sensitivity: Some(99),
             fixed_velocity: Some(100),
         };
         cfg.set_lumi_settings("LUMI Keys", s.clone());
@@ -584,16 +604,19 @@ mod tests {
         cfg.set_lumi_settings(
             "L",
             LumiSettingsV1 {
-                light_brightness: 250,
+                light_brightness: Some(250),
                 hint_lead_ms: 10,
-                strike_sensitivity: 200,
-                fixed_velocity: Some(0),
+                strike_sensitivity: Some(200),
+                fixed_velocity: Some(200),
                 ..Default::default()
             },
         );
         let s = cfg.lumi_settings("L").unwrap();
-        assert_eq!((s.light_brightness, s.hint_lead_ms, s.strike_sensitivity), (100, 500, 127));
-        assert_eq!(s.fixed_velocity, Some(1));
+        assert_eq!(
+            (s.light_brightness, s.hint_lead_ms, s.strike_sensitivity),
+            (Some(100), 500, Some(127))
+        );
+        assert_eq!(s.fixed_velocity, Some(127));
     }
 
     impl Config {
