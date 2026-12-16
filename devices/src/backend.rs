@@ -24,7 +24,51 @@ pub fn pick_output(outputs: &[String], name: &str, occurrence: usize) -> Option<
             .nth(occurrence)
     };
     let base = normalize_port_name(name);
-    nth(&|o| o == name).or_else(|| nth(&|o| normalize_port_name(o) == base))
+    // Windows WinMM names carry a per-direction prefix: "MIDIIN2 (LUMI Keys BLOCK)".
+    let win = strip_winmm_prefix(name);
+    nth(&|o| o == name)
+        .or_else(|| nth(&|o| normalize_port_name(o) == base))
+        .or_else(|| nth(&|o| strip_winmm_prefix(o) == win))
+}
+
+/// `MIDIIN2 (Name)` / `MIDIOUT2 (Name)` -> `Name`; anything else is returned unchanged.
+fn strip_winmm_prefix(name: &str) -> &str {
+    let upper = name.to_ascii_uppercase();
+    let rest = if upper.starts_with("MIDIIN") {
+        &name[6..]
+    } else if upper.starts_with("MIDIOUT") {
+        &name[7..]
+    } else {
+        return name;
+    };
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    rest[digits..]
+        .strip_prefix(" (")
+        .and_then(|r| r.strip_suffix(')'))
+        .unwrap_or(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn winmm_prefixed_names_pair() {
+        let outs = v(&["Microsoft GS Wavetable Synth", "MIDIOUT2 (LUMI Keys BLOCK)"]);
+        assert_eq!(pick_output(&outs, "MIDIIN2 (LUMI Keys BLOCK)", 0), Some(1));
+        assert_eq!(pick_output(&outs, "MIDIIN2 (Other)", 0), None);
+    }
+
+    #[test]
+    fn raw_and_alsa_names_still_pair() {
+        let outs = v(&["Midi Through 14:0", "LUMI Keys BLOCK 24:1"]);
+        assert_eq!(pick_output(&outs, "LUMI Keys BLOCK 20:0", 0), Some(1));
+        assert_eq!(pick_output(&outs, "LUMI Keys BLOCK 24:1", 0), Some(1));
+    }
 }
 
 pub trait PortBackend {

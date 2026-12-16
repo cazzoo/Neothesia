@@ -222,61 +222,38 @@ impl<B: PortBackend> DeviceManager<B> {
             let Some(port) = self.open.get_mut(&id) else {
                 continue;
             };
-            if port.sysex.is_some() || raw.first() == Some(&0xF0) {
-                for &b in &raw {
-                    match b {
-                        0xF0 => port.sysex = Some(vec![0xF0]),
-                        0xF7 => {
-                            if let Some(mut bytes) = port.sysex.take() {
-                                bytes.push(0xF7);
-                                events.push(DeviceEvent::SysEx {
-                                    device: id.clone(),
-                                    bytes,
-                                });
-                            }
-                        }
-                        // Real-time bytes may interleave with SysEx; they carry no data here.
-                        0xF8..=0xFF => {}
-                        // Any other status byte aborts the message.
-                        0x80..=0xF6 => port.sysex = None,
-                        _ => {
-                            if let Some(buf) = &mut port.sysex {
-                                buf.push(b);
-                                if buf.len() > MAX_SYSEX {
-                                    port.sysex = None;
-                                }
-                            }
-                        }
-                    }
+            let mut rest: &[u8] = &raw;
+            if port.sysex.is_some() || rest.first() == Some(&0xF0) {
+                match feed_sysex(port, &id, rest, events) {
+                    // A channel message aborted the partial SysEx: it is a live event.
+                    Some(at) => rest = &rest[at..],
+                    None => continue,
                 }
-                continue;
             }
-            if let Ok(LiveEvent::Midi { channel, message }) = LiveEvent::parse(&raw) {
-                {
-                    let channel = channel.as_int();
-                    let message = match message {
-                        MidiMessage::NoteOn { key, vel } if vel.as_int() == 0 => {
-                            MidiMessage::NoteOff { key, vel }
-                        }
-                        m => m,
-                    };
-                    match message {
-                        MidiMessage::NoteOn { key, .. } => {
-                            if !port.held.contains(&(channel, key)) {
-                                port.held.push((channel, key));
-                            }
-                        }
-                        MidiMessage::NoteOff { key, .. } => {
-                            port.held.retain(|h| *h != (channel, key));
-                        }
-                        _ => {}
+            if let Ok(LiveEvent::Midi { channel, message }) = LiveEvent::parse(rest) {
+                let channel = channel.as_int();
+                let message = match message {
+                    MidiMessage::NoteOn { key, vel } if vel.as_int() == 0 => {
+                        MidiMessage::NoteOff { key, vel }
                     }
-                    events.push(DeviceEvent::Midi {
-                        device: id,
-                        channel,
-                        message,
-                    });
+                    m => m,
+                };
+                match message {
+                    MidiMessage::NoteOn { key, .. } => {
+                        if !port.held.contains(&(channel, key)) {
+                            port.held.push((channel, key));
+                        }
+                    }
+                    MidiMessage::NoteOff { key, .. } => {
+                        port.held.retain(|h| *h != (channel, key));
+                    }
+                    _ => {}
                 }
+                events.push(DeviceEvent::Midi {
+                    device: id,
+                    channel,
+                    message,
+                });
             }
         }
     }
@@ -347,6 +324,46 @@ impl<B: PortBackend> DeviceManager<B> {
     pub fn set_settings(&mut self, id: &DeviceId, s: DeviceSettings) {
         self.settings.insert(id.clone(), s);
     }
+}
+
+/// Feeds `raw` to the SysEx reassembler of `port`. Returns the offset of a channel
+/// status byte that aborted a partial SysEx (to be parsed as a live event), else None.
+fn feed_sysex(
+    port: &mut OpenPort,
+    id: &DeviceId,
+    raw: &[u8],
+    events: &mut Vec<DeviceEvent>,
+) -> Option<usize> {
+    for (i, &b) in raw.iter().enumerate() {
+        match b {
+            0xF0 => port.sysex = Some(vec![0xF0]),
+            0xF7 => {
+                if let Some(mut bytes) = port.sysex.take() {
+                    bytes.push(0xF7);
+                    events.push(DeviceEvent::SysEx {
+                        device: id.clone(),
+                        bytes,
+                    });
+                }
+            }
+            // Real-time bytes may interleave with SysEx; they carry no data here.
+            0xF8..=0xFF => {}
+            // Any other status byte aborts the message and starts a live event.
+            0x80..=0xF6 => {
+                port.sysex = None;
+                return Some(i);
+            }
+            _ => {
+                if let Some(buf) = &mut port.sysex {
+                    buf.push(b);
+                    if buf.len() > MAX_SYSEX {
+                        port.sysex = None;
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -721,6 +738,23 @@ mod tests {
         fake.send("A", &[0xF8]);
         fake.send("A", &[2, 0xF7]);
         assert_eq!(sysex_events(&m.poll(t0)), vec![vec![0xF0, 1, 2, 0xF7]]);
+    }
+
+    #[test]
+    fn note_on_aborting_partial_sysex_is_delivered() {
+        let (mut m, fake) = mgr(&["A"]);
+        let t0 = Instant::now();
+        m.poll(t0);
+        fake.send("A", &[0xF0, 1, 2]);
+        fake.send("A", &[0x90, 60, 100]);
+        let ev = m.poll(t0);
+        assert!(sysex_events(&ev).is_empty());
+        let key = u7::new(60);
+        let vel = u7::new(100);
+        assert_eq!(ev, vec![midi("A", 0, MidiMessage::NoteOn { key, vel })]);
+        // Reassembly continues cleanly afterwards.
+        fake.send("A", &[0xF0, 5, 0xF7]);
+        assert_eq!(sysex_events(&m.poll(t0)), vec![vec![0xF0, 5, 0xF7]]);
     }
 
     #[test]
