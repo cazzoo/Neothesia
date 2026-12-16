@@ -1,5 +1,5 @@
 //! Simulated LUMI for session tests: decodes host SysEx, keeps a heap, ACKs
-//! with the device-wide packet counter, echoes the readiness challenge and can
+//! with the device-wide packet counter (which ping/begin/end packets advance too), echoes the readiness challenge and can
 //! drop/delay replies or be "unplugged".
 
 use std::time::{Duration, Instant};
@@ -32,6 +32,8 @@ pub struct SimDevice {
     /// Number of upcoming heap-packet ACKs to swallow.
     pub drop_data_acks: u32,
     pub octave: i32,
+    /// Delay of the topology/version reply.
+    pub topology_delay: Duration,
     /// Everything the host sent (even while silent), with arrival time.
     pub log: Vec<(Instant, Rx)>,
     outbox: Vec<(Instant, Vec<u8>)>,
@@ -49,6 +51,7 @@ impl SimDevice {
             ack_delay: Duration::ZERO,
             drop_data_acks: 0,
             octave: 0,
+            topology_delay: Duration::ZERO,
             log: Vec::new(),
             outbox: Vec::new(),
             last_host: now,
@@ -64,7 +67,7 @@ impl SimDevice {
         self.outbox.clear();
     }
 
-    fn dev_frame(body: impl FnOnce(&mut BitWriter)) -> Vec<u8> {
+    pub(crate) fn dev_frame(body: impl FnOnce(&mut BitWriter)) -> Vec<u8> {
         let mut w = BitWriter::new();
         w.write_bits(0x1234, 32);
         body(&mut w);
@@ -88,12 +91,19 @@ impl SimDevice {
         self.outbox.push((now, Self::ack_frame(counter)));
     }
 
+    /// Ping/begin/end: they consume a packet counter value like heap packets.
+    fn advance_ack(&mut self, now: Instant) {
+        self.ctr = (self.ctr + 1) & 0x3FF;
+        let c = self.ctr;
+        self.queue_ack(now, c);
+    }
+
     fn queue_ack(&mut self, now: Instant, counter: u16) {
         self.outbox
             .push((now + self.ack_delay, Self::ack_frame(counter)));
     }
 
-    fn config_update(&self) -> Vec<u8> {
+    pub(crate) fn config_update(&self) -> Vec<u8> {
         Self::dev_frame(|w| {
             w.write_bits(0x18, 7);
             w.write_bits(4, 4);
@@ -161,22 +171,19 @@ impl SimDevice {
                         }
                     }
                 });
-                self.outbox.push((now, fr));
+                self.outbox.push((now + self.topology_delay, fr));
             }
             Rx::Begin => {
                 self.api = true;
-                let c = self.ctr;
-                self.queue_ack(now, c);
+                self.advance_ack(now);
             }
             Rx::End => {
                 self.api = false;
-                let c = self.ctr;
-                self.queue_ack(now, c);
+                self.advance_ack(now);
             }
             Rx::Ping => {
                 if self.api {
-                    let c = self.ctr;
-                    self.queue_ack(now, c);
+                    self.advance_ack(now);
                 }
             }
             Rx::Data { index, .. } => {

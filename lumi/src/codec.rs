@@ -83,7 +83,9 @@ impl<'a> BitReader<'a> {
         (self.data.len() - self.pos) * 7 - self.bit as usize
     }
 
-    /// Read `num_bits` (<= 32). Bits past the end read as zero.
+    /// Read `num_bits`; the low 32 bits are returned (wider reads, used to skip
+    /// touch fields, consume the bits but drop the excess). Bits past the end
+    /// read as zero.
     pub fn read_bits(&mut self, num_bits: u32) -> u32 {
         let mut value = 0u64;
         let mut got = 0;
@@ -91,7 +93,9 @@ impl<'a> BitReader<'a> {
         while left > 0 && self.pos < self.data.len() {
             let n = (7 - self.bit).min(left);
             let mask = (1u64 << n) - 1;
-            value |= (((self.data[self.pos] >> self.bit) as u64) & mask) << got;
+            if got < 32 {
+                value |= (((self.data[self.pos] >> self.bit) as u64) & mask) << got;
+            }
             got += n;
             left -= n;
             self.bit += n;
@@ -953,6 +957,16 @@ mod tests {
         assert_eq!(r.read_bits(7), 1);
         assert_eq!(r.read_bits(9), 0);
         assert_eq!(r.read_bits(32), 0xABCDEF01);
+    }
+
+    #[test]
+    fn wide_read_does_not_overflow() {
+        let data = [0x55u8; 20];
+        let mut r = BitReader::new(&data);
+        // 66 bits (touch decode) must not panic in debug builds.
+        let _ = r.read_bits(66);
+        let _ = r.read_bits(42);
+        assert_eq!(r.remaining_bits(), 20 * 7 - 108);
     }
 
     #[test]

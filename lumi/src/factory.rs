@@ -7,7 +7,8 @@
 
 use crate::codec::{config_set_payload, frame};
 
-const DEVICE_ID: u8 = 0x37;
+/// Device byte of factory-addressed frames; replies carry it back masked to 0x37.
+pub const DEVICE_ID: u8 = 0x37;
 
 mod item {
     pub const OCTAVE: u8 = 4;
@@ -56,12 +57,13 @@ pub fn factory_pressure_sensitivity(v: u8) -> Vec<u8> {
     cmd(item::PRESSURE_SENSITIVITY, v.min(127) as i32)
 }
 
-/// Two consecutive SysEx messages: the enable flag, then the velocity value
-/// (0..=127, clamped). Split at the `F7` before sending as separate messages.
-pub fn factory_fixed_velocity(enabled: bool, value: u8) -> Vec<u8> {
-    let mut v = cmd(item::FIXED_VELOCITY_ENABLE, enabled as i32);
-    v.extend(cmd(item::FIXED_VELOCITY_VALUE, value.min(127) as i32));
-    v
+/// Two SysEx messages, each to be sent on its own: the enable flag, then the
+/// velocity value (0..=127, clamped).
+pub fn factory_fixed_velocity(enabled: bool, value: u8) -> [Vec<u8>; 2] {
+    [
+        cmd(item::FIXED_VELOCITY_ENABLE, enabled as i32),
+        cmd(item::FIXED_VELOCITY_VALUE, value.min(127) as i32),
+    ]
 }
 
 #[cfg(test)]
@@ -186,12 +188,20 @@ mod tests {
     fn fixed_velocity() {
         // SYSEX.txt:136 on "10 70 21 00 ..", :137 off "10 70 01 00 ..",
         // :140 value 123 "10 00 62 1E ..", :141 value 127 "10 00 62 1F ..".
-        // The function returns the enable message followed by the value message.
-        let mut on = f([0x10, 0x70, 0x21, 0, 0, 0, 0, 0]);
-        on.extend(f([0x10, 0x00, 0x62, 0x1F, 0, 0, 0, 0]));
+        // The function returns the enable message and the value message, each a
+        // single SysEx.
+        let on = [
+            f([0x10, 0x70, 0x21, 0, 0, 0, 0, 0]),
+            f([0x10, 0x00, 0x62, 0x1F, 0, 0, 0, 0]),
+        ];
         assert_eq!(factory_fixed_velocity(true, 127), on);
-        let mut off = f([0x10, 0x70, 0x01, 0, 0, 0, 0, 0]);
-        off.extend(f([0x10, 0x00, 0x62, 0x1E, 0, 0, 0, 0]));
+        let off = [
+            f([0x10, 0x70, 0x01, 0, 0, 0, 0, 0]),
+            f([0x10, 0x00, 0x62, 0x1E, 0, 0, 0, 0]),
+        ];
         assert_eq!(factory_fixed_velocity(false, 123), off);
+        for m in factory_fixed_velocity(true, 1) {
+            assert_eq!(m.iter().filter(|b| **b == 0xF7).count(), 1);
+        }
     }
 }

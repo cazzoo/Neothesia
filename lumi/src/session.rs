@@ -9,12 +9,23 @@ use crate::codec::{
     DeviceCommand, DeviceMessage, HEAP_SIZE, HostMessage, PIXEL_HEAP_OFFSET, PROGRAM, decode,
     encode, heap_diff_packets, rgb565,
 };
-use crate::factory::factory_octave;
+use crate::factory::{DEVICE_ID as FACTORY_INDEX, factory_octave};
 
 const BEGIN_RESEND: Duration = Duration::from_millis(200);
 const PING_INTERVAL: Duration = Duration::from_millis(400);
 const API_LOST_AFTER: Duration = Duration::from_secs(6);
 const RETRANSMIT_AFTER: Duration = Duration::from_millis(250);
+/// Settle time after the first ACK before the upload starts (end/begin ACK burst).
+const UPLOAD_SETTLE: Duration = Duration::from_millis(250);
+/// Longest wait after the first ACK for Version/Topology before uploading anyway.
+const INFO_WAIT: Duration = Duration::from_millis(500);
+/// While Lost: re-send a topology request this often.
+const LOST_PROBE_INTERVAL: Duration = Duration::from_secs(1);
+/// ACK counters this far ahead of the last seen one are ping/begin/end ACKs
+/// advancing the device-wide counter; anything further off is a device reset.
+const ACK_FORWARD_WINDOW: u16 = 128;
+/// ACK counters up to this far behind the last seen one are stale duplicates.
+const ACK_STALE_WINDOW: u16 = 16;
 const CHALLENGE_RESEND: Duration = Duration::from_millis(250);
 /// 30 writes/s at most (a hair over 1/30 s so a one second window holds <= 30).
 const PIXEL_INTERVAL: Duration = Duration::from_millis(34);
@@ -41,6 +52,10 @@ pub struct SessionStats {
     pub packets_sent: u32,
     pub retransmits: u32,
     pub acks: u32,
+    /// Full re-uploads forced by an ACK that meant "device heap lost".
+    pub reuploads: u32,
+    /// Times the session went Lost (no response for 6 s).
+    pub lost_count: u32,
     pub firmware: Option<String>,
 }
 
@@ -76,6 +91,10 @@ pub struct LumiSession {
     last_begin: Option<Instant>,
     last_heard: Option<Instant>,
     api_connected: bool,
+    first_ack_at: Option<Instant>,
+    /// A Version or Topology reply has been seen since the handshake began.
+    info_seen: bool,
+    last_lost_probe: Option<Instant>,
     last_ping: Option<Instant>,
     failed_end_sent: bool,
 
@@ -120,6 +139,9 @@ impl LumiSession {
             last_begin: None,
             last_heard: None,
             api_connected: false,
+            first_ack_at: None,
+            info_seen: false,
+            last_lost_probe: None,
             last_ping: None,
             failed_end_sent: false,
             confirmed: None,
@@ -164,7 +186,11 @@ impl LumiSession {
     pub fn end(&mut self, _now: Instant) {
         match self.state {
             SessionState::Idle | SessionState::Ended | SessionState::Failed(_) => {}
-            SessionState::Lost => self.state = SessionState::Ended,
+            SessionState::Lost => {
+                // The link may be back and the device still in API mode.
+                self.pending_end = true;
+                self.state = SessionState::Ended;
+            }
             _ => {
                 self.pending_end = self.begin_sent;
                 self.state = SessionState::Ended;
@@ -194,6 +220,9 @@ impl LumiSession {
         self.begin_sent = false;
         self.last_begin = None;
         self.api_connected = false;
+        self.first_ack_at = None;
+        self.info_seen = false;
+        self.last_lost_probe = None;
         self.last_ping = None;
         self.last_heard = Some(now);
         self.last_ack = None;
@@ -203,6 +232,8 @@ impl LumiSession {
         self.last_challenge = None;
         self.pending_end = false;
         self.pending_factory_sync = false;
+        // Fresh nonce so a stale challenge echo from an earlier run is ignored.
+        self.bump_nonce();
         self.clear_heap_queues();
     }
 
@@ -281,31 +312,49 @@ impl LumiSession {
         }
     }
 
+    /// ACK handling, following blocksd's remote_heap rules: the counter is
+    /// device-wide, so ACKs of pings/begin/end advance it without touching heap
+    /// state. Only an ACK that cannot be explained that way means lost heap.
     fn on_ack(&mut self, counter: u16, now: Instant) {
         self.stats.acks += 1;
+        let counter = counter & COUNTER_MASK;
         if self.state == SessionState::Handshaking {
-            self.api_connected = true;
+            // end/begin ACK burst: just seed the counter; the upload starts later.
+            if !self.api_connected {
+                self.api_connected = true;
+                self.first_ack_at = Some(now);
+                self.last_ping = self.last_heard;
+                self.pending_factory_sync = true;
+            }
             self.last_ack = Some(counter);
-            self.last_ping = self.last_heard;
-            self.pending_factory_sync = true;
-            self.begin_upload(now);
             return;
         }
         if self.last_ack == Some(counter) {
-            return;
+            return; // duplicate
         }
-        self.last_ack = Some(counter);
         if let Some(pos) = self.in_flight.iter().position(|p| p.index == counter) {
+            self.last_ack = Some(counter);
             for p in self.in_flight.drain(..=pos) {
                 if let Some(t) = p.completes {
                     self.confirmed = Some(t);
                 }
             }
+            return;
+        }
+        let last = self.last_ack.unwrap_or(counter);
+        let delta = counter.wrapping_sub(last) & COUNTER_MASK;
+        if (1..=ACK_FORWARD_WINDOW).contains(&delta) {
+            // Ping/other ACK advanced the device counter: reseed the next index.
+            self.last_ack = Some(counter);
+        } else if delta > COUNTER_MASK + 1 - ACK_STALE_WINDOW {
+            // Stale duplicate of an older ACK: ignore.
         } else if matches!(
             self.state,
             SessionState::Uploading | SessionState::Challenging | SessionState::Ready
         ) {
             log::warn!("LUMI: unexpected packet counter {counter}, re-uploading");
+            self.last_ack = Some(counter);
+            self.stats.reuploads += 1;
             self.bump_nonce();
             self.begin_upload(now);
         }
@@ -316,14 +365,16 @@ impl LumiSession {
             let Some((idx, _ts, msgs)) = decode(raw) else {
                 continue;
             };
-            if idx != self.topology_index {
+            if idx != self.topology_index && idx != FACTORY_INDEX {
                 continue;
             }
             self.last_heard = Some(now);
             for m in msgs {
                 match m {
+                    DeviceMessage::Topology { .. } => self.info_seen = true,
                     DeviceMessage::PacketAck { counter } => self.on_ack(counter, now),
                     DeviceMessage::Version { index, version } if index == self.topology_index => {
+                        self.info_seen = true;
                         self.stats.firmware = Some(version.clone());
                         if parse_version(&version).is_some_and(|v| v < (1, 3, 0)) {
                             log::warn!("LUMI firmware {version} is older than 1.3.0");
@@ -379,16 +430,18 @@ impl LumiSession {
                     .iter()
                     .filter_map(|r| decode(r))
                     .any(|(idx, _, msgs)| {
-                        idx == self.topology_index
-                            && msgs.iter().any(|m| {
-                                matches!(
-                                    m,
-                                    DeviceMessage::PacketAck { .. }
-                                        | DeviceMessage::Topology { .. }
-                                )
-                            })
+                        (idx == self.topology_index || idx == FACTORY_INDEX) && !msgs.is_empty()
                     });
                 if !back {
+                    if self
+                        .last_lost_probe
+                        .is_none_or(|t| now.saturating_duration_since(t) >= LOST_PROBE_INTERVAL)
+                    {
+                        self.last_lost_probe = Some(now);
+                        out.push(
+                            self.enc(&HostMessage::DeviceCommand(DeviceCommand::RequestTopology)),
+                        );
+                    }
                     return out;
                 }
                 self.restart_handshake(now);
@@ -408,12 +461,14 @@ impl LumiSession {
         {
             log::warn!("LUMI: no response for 6 s, session lost");
             self.state = SessionState::Lost;
+            self.stats.lost_count += 1;
+            self.last_lost_probe = None;
             self.clear_heap_queues();
             return out;
         }
 
         // Handshake.
-        if self.state == SessionState::Handshaking {
+        if self.state == SessionState::Handshaking && !self.api_connected {
             if !self.begin_sent {
                 out.push(self.enc(&HostMessage::DeviceCommand(DeviceCommand::RequestTopology)));
                 if !self.end_sent_this_run {
@@ -431,6 +486,16 @@ impl LumiSession {
             }
             self.flush_settings(&mut out);
             return out;
+        }
+
+        // First ACK seen: let the ACK burst settle and the Version/Topology
+        // replies arrive (firmware check) before uploading.
+        if self.state == SessionState::Handshaking {
+            let t0 = self.first_ack_at.unwrap_or(now);
+            let waited = now.saturating_duration_since(t0);
+            if waited >= UPLOAD_SETTLE && (self.info_seen || waited >= INFO_WAIT) {
+                self.begin_upload(now);
+            }
         }
 
         // After the first ACK: learn the factory ranges.
@@ -678,7 +743,8 @@ mod tests {
         };
         let old_nonce = *challenges(&r).last().unwrap();
         r.d.heap = vec![0; 7200]; // the device really did reset under us
-        r.d.inject_ack(r.now, 777);
+        let far = (r.d.ctr + 500) & 0x3FF; // not a ping advance, not stale
+        r.d.inject_ack(r.now, far);
         let mut seen_uploading = false;
         let end = r.now + Duration::from_secs(2);
         while r.now < end {
@@ -689,6 +755,7 @@ mod tests {
             }
         }
         assert!(seen_uploading);
+        assert_eq!(r.s.stats().reuploads, 1);
         assert_eq!(*r.s.state(), SessionState::Ready);
         assert!(r.data_count() >= before + 2);
         assert_eq!(r.d.heap, base_heap());
@@ -703,22 +770,128 @@ mod tests {
             |r| *r.s.state() == SessionState::Lost,
             Duration::from_secs(7)
         ));
-        // Stops sending entirely while lost.
+        assert_eq!(r.s.stats().lost_count, 1);
+        // While lost: only a read-only topology request about once a second.
+        let topo = r.d.count(|x| *x == Rx::Topology);
         let mut sent = 0;
-        for _ in 0..400 {
+        for _ in 0..800 {
             sent += r.step().len();
         }
-        assert_eq!(sent, 0);
-        // Device returns (it dropped API mode and the program meanwhile).
+        let probes = r.d.count(|x| *x == Rx::Topology) - topo;
+        assert_eq!(sent, probes, "only topology requests while lost");
+        assert!((3..=5).contains(&probes), "probes in 4 s: {probes}");
+        // Device returns (it dropped API mode and the program meanwhile):
+        // recovery needs no manual start().
         r.d.silent = false;
-        r.s.start(r.now);
         let before = r.data_count();
         assert!(r.run_until(
             |r| *r.s.state() == SessionState::Ready,
-            Duration::from_secs(2)
+            Duration::from_secs(4)
         ));
         assert!(r.data_count() >= before + 2);
         assert_eq!(r.d.heap, base_heap());
+    }
+
+    #[test]
+    fn end_in_lost_sends_end_once() {
+        let mut r = Rig::ready();
+        r.d.unplug();
+        assert!(r.run_until(
+            |r| *r.s.state() == SessionState::Lost,
+            Duration::from_secs(7)
+        ));
+        r.d.silent = false;
+        let ends = r.d.count(|x| *x == Rx::End);
+        r.s.end(r.now);
+        r.run(Duration::from_secs(1));
+        assert_eq!(*r.s.state(), SessionState::Ended);
+        assert_eq!(r.d.count(|x| *x == Rx::End), ends + 1);
+    }
+
+    #[test]
+    fn stays_ready_with_ping_acks() {
+        let mut r = Rig::ready();
+        let data = r.data_count();
+        let ctr = r.d.ctr;
+        r.run(Duration::from_secs(10));
+        assert_ne!(r.d.ctr, ctr, "pings advanced the device counter");
+        assert_eq!(*r.s.state(), SessionState::Ready);
+        assert_eq!(r.s.stats().reuploads, 0);
+        assert_eq!(r.data_count(), data, "zero re-uploads");
+        // A frame written afterwards still lands (index seeded from ping ACKs).
+        let mut keys = [[0u8; 3]; 24];
+        keys[3] = [0, 255, 0];
+        r.s.set_keys(keys);
+        r.run(Duration::from_millis(200));
+        assert_eq!(r.s.stats().reuploads, 0);
+        let at = PIXEL_HEAP_OFFSET + 6;
+        assert_eq!(r.d.heap[at..at + 2], rgb565(0, 255, 0));
+    }
+
+    #[test]
+    fn duplicate_ack_ignored() {
+        let mut r = Rig::ready();
+        let data = r.data_count();
+        // Duplicate of the last ACK and stale older ones (late Bluetooth ACKs).
+        let c = r.d.ctr;
+        r.d.inject_ack(r.now, c);
+        r.d.inject_ack(r.now, c.wrapping_sub(1) & 0x3FF);
+        r.d.inject_ack(r.now, c.wrapping_sub(3) & 0x3FF);
+        r.run(Duration::from_secs(1));
+        assert_eq!(*r.s.state(), SessionState::Ready);
+        assert_eq!(r.s.stats().reuploads, 0);
+        assert_eq!(r.data_count(), data);
+    }
+
+    #[test]
+    fn begin_end_ack_burst_before_upload() {
+        let mut r = Rig::started();
+        r.d.ack_delay = Duration::from_millis(120);
+        assert!(r.run_until(
+            |r| *r.s.state() == SessionState::Ready,
+            Duration::from_secs(4)
+        ));
+        assert_eq!(r.s.stats().reuploads, 0);
+        assert_eq!(r.data_count(), 2, "exactly one upload");
+        assert_eq!(r.d.heap, base_heap());
+    }
+
+    #[test]
+    fn waits_for_firmware_info_before_upload() {
+        let mut r = Rig::started();
+        r.d.topology_delay = Duration::from_millis(400);
+        r.d.version = Some("1.2.0".into());
+        r.run(Duration::from_secs(2));
+        assert_eq!(*r.s.state(), SessionState::Failed("firmware".into()));
+        assert_eq!(r.data_count(), 0, "nothing written to old firmware");
+        // Silent device: proceeds after the wait.
+        let mut r = Rig::started();
+        r.d.topology_delay = Duration::from_secs(60);
+        assert!(r.run_until(
+            |r| *r.s.state() == SessionState::Ready,
+            Duration::from_secs(3)
+        ));
+    }
+
+    #[test]
+    fn factory_addressed_replies_count() {
+        let mut r = Rig::ready();
+        r.d.octave = 3;
+        let mut fr = r.d.config_update();
+        fr[5] = 0x40 | 0x37; // reply to a factory-addressed (0x37) command
+        r.now += STEP;
+        r.s.poll(r.now, &[fr]);
+        assert_eq!(r.s.octave().map(|o| o.0), Some(3));
+    }
+
+    #[test]
+    fn restart_bumps_nonce() {
+        let mut r = Rig::ready();
+        let n = r.s.nonce;
+        r.s.end(r.now);
+        r.run(Duration::from_millis(50));
+        r.s.start(r.now);
+        assert_ne!(r.s.nonce, n);
     }
 
     #[test]
