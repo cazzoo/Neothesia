@@ -251,6 +251,7 @@ fn render_mic_panel(
     my: f32,
     mouse_pressed: bool,
     mouse_down: bool,
+    sensitivity_dragging: &mut bool,
 ) -> SettingsInteraction {
     let gap = spacing::MD;
     let col_w = (width - gap) / 2.0;
@@ -291,7 +292,13 @@ fn render_mic_panel(
     {
         let mut next = current.clone();
         next.sensitivity_db = v.round().clamp(-12.0, 12.0);
-        result = SettingsInteraction::MicrophoneSettingsChanged(next);
+        if next.sensitivity_db != current.sensitivity_db {
+            result = SettingsInteraction::MicrophoneSensitivityChanged(next);
+        }
+        *sensitivity_dragging = true;
+    } else if *sensitivity_dragging && !mouse_down {
+        *sensitivity_dragging = false;
+        result = SettingsInteraction::MicrophoneSensitivityCommitted;
     }
 
     let (bx, by, bw, bh) = (x2, y + 64.0 + 8.0, 160.0, 40.0);
@@ -304,6 +311,7 @@ fn render_mic_panel(
     }
 
     let status_text = match status {
+        MicStatus::Starting => "starting…".to_string(),
         MicStatus::Unavailable(reason) => format!("unavailable: {reason}"),
         _ => mic_calibration_label(current),
     };
@@ -314,6 +322,8 @@ fn render_mic_panel(
 pub struct DevicesPage {
     scroll_offset: f32,
     pub mic_status: MicStatus,
+    /// The sensitivity slider is being dragged (its release saves the config).
+    sensitivity_dragging: bool,
     pub mic_level_db: f32,
     pub mic_inputs: Vec<String>,
     /// Refreshed by the scene before each render.
@@ -325,6 +335,7 @@ impl DevicesPage {
         Self {
             scroll_offset: 0.0,
             mic_status: MicStatus::Off,
+            sensitivity_dragging: false,
             mic_level_db: -90.0,
             mic_inputs: Vec::new(),
             devices: Vec::new(),
@@ -444,6 +455,7 @@ impl SettingsPage for DevicesPage {
                     my,
                     mouse_pressed,
                     mouse_down,
+                    &mut self.sensitivity_dragging,
                 );
                 if !matches!(next, SettingsInteraction::None) {
                     interaction = next;

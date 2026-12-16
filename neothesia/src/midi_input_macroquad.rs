@@ -191,6 +191,13 @@ impl MacroquadMidiInputManager {
         self.persist(config);
     }
 
+    /// Live sensitivity change: updates the running capture and the in-memory config only.
+    /// The caller saves the config when the slider is released.
+    pub fn set_microphone_sensitivity(&mut self, settings: MicSettingsV1, config: &mut Config) {
+        self.manager.set_microphone_sensitivity_db(settings.sensitivity_db);
+        config.set_mic_settings(MIC_ID, settings);
+    }
+
     pub fn pressure_history(&self) -> &[f32] {
         &self.pressure_history
     }

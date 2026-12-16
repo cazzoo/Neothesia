@@ -8,7 +8,7 @@ use neothesia_core::config::MicSettingsV1;
 
 use super::PlyScene;
 use crate::context_macroquad::MacroquadContext;
-use crate::mic_calibration::{Calibration, CalibrationResult, Phase, CLICK_COUNT, CLICK_NOTE};
+use crate::mic_calibration::{Calibration, CalibrationResult, Phase, CLICK_COUNT, CLICK_NOTE, is_calibration_onset};
 use crate::mic_filter::now_secs;
 use crate::virtual_resolution::{vh, vmouse, vw};
 use crate::NeothesiaEvent;
@@ -90,6 +90,10 @@ impl PlyScene for MicCalibrationScene {
     fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
         let now = now_secs();
         let level = ctx.midi_input.microphone_level_db();
+        // The capture opens asynchronously: begin once it is actually running.
+        if self.calibration.is_none() && ctx.midi_input.microphone_status() == MicStatus::Running {
+            self.restart();
+        }
         if let Some(cal) = &mut self.calibration {
             let onsets = std::mem::take(&mut self.onsets);
             if cal.update(now, level, &onsets) {
@@ -116,11 +120,8 @@ impl PlyScene for MicCalibrationScene {
     }
 
     fn handle_midi_event(&mut self, _channel: u8, message: &MidiMessage) {
-        // The click itself must never count as the player's note.
-        if let MidiMessage::NoteOn { key, vel } = message
-            && vel.as_int() > 0
-            && key.as_int() != CLICK_NOTE
-        {
+        // Only C4 counts: the click, harmonics and subharmonics must not.
+        if is_calibration_onset(message) {
             self.onsets.push(now_secs());
         }
     }

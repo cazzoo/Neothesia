@@ -36,6 +36,10 @@ struct Mic {
     status: MicStatus,
     /// f32 bits of the last frame's RMS in dBFS, written by the audio thread.
     level: Arc<AtomicU32>,
+    /// f32 bits of the detection threshold in dBFS, read by the audio thread.
+    threshold: Arc<AtomicU32>,
+    /// `capture.start` was called and its result has not arrived yet.
+    pending: bool,
 }
 
 struct OpenPort {
@@ -258,10 +262,18 @@ impl<B: PortBackend> DeviceManager<B> {
             return;
         };
         if !enabled {
+            if mic.pending {
+                mic.capture.stop();
+                mic.pending = false;
+            }
             mic.status = MicStatus::Off;
             return;
         }
         if self.open.contains_key(&id) || self.failed.contains(&id) {
+            return;
+        }
+        if mic.pending {
+            self.finish_mic_start(events);
             return;
         }
 
@@ -269,7 +281,7 @@ impl<B: PortBackend> DeviceManager<B> {
         let level = mic.level.clone();
         let device = id.clone();
         let mut detector: Option<(u32, MonophonicDetector)> = None;
-        let threshold_db = mic.settings.threshold_db();
+        let threshold = mic.threshold.clone();
         let sink = Box::new(move |samples: &[f32], rate: u32| {
             level.store(rms_db(samples).to_bits(), Ordering::Relaxed);
             let det = match &mut detector {
@@ -277,11 +289,12 @@ impl<B: PortBackend> DeviceManager<B> {
                 slot => {
                     let cfg = DetectorConfig {
                         sample_rate: rate,
-                        threshold_db,
+                        threshold_db: f32::from_bits(threshold.load(Ordering::Relaxed)),
                     };
                     &mut slot.insert((rate, MonophonicDetector::new(cfg))).1
                 }
             };
+            det.set_threshold_db(f32::from_bits(threshold.load(Ordering::Relaxed)));
             for n in det.process(samples) {
                 let bytes = if n.on {
                     vec![0x90, n.note, n.velocity.max(1)]
@@ -293,6 +306,24 @@ impl<B: PortBackend> DeviceManager<B> {
         });
         match mic.capture.start(mic.settings.input_device.as_deref(), sink) {
             Ok(()) => {
+                mic.pending = true;
+                mic.status = MicStatus::Starting;
+                self.finish_mic_start(events);
+            }
+            Err(err) => self.mic_start_failed(err),
+        }
+    }
+
+    /// Checks whether the capture finished opening and publishes the outcome.
+    fn finish_mic_start(&mut self, events: &mut Vec<DeviceEvent>) {
+        let id = DeviceId(MIC_ID.into());
+        let Some(mic) = &mut self.mic else {
+            return;
+        };
+        match mic.capture.poll_start() {
+            None => {}
+            Some(Ok(())) => {
+                mic.pending = false;
                 mic.status = MicStatus::Running;
                 self.open.insert(
                     id.clone(),
@@ -305,19 +336,25 @@ impl<B: PortBackend> DeviceManager<B> {
                 );
                 events.push(DeviceEvent::Connected(self.known[&id].clone()));
             }
-            Err(err) => {
-                log::error!("Microphone unavailable: {err}");
-                mic.status = MicStatus::Unavailable(err);
-                self.failed.insert(id);
-            }
+            Some(Err(err)) => self.mic_start_failed(err),
         }
+    }
+
+    fn mic_start_failed(&mut self, err: String) {
+        log::error!("Microphone unavailable: {err}");
+        if let Some(mic) = &mut self.mic {
+            mic.pending = false;
+            mic.status = MicStatus::Unavailable(err);
+        }
+        self.failed.insert(DeviceId(MIC_ID.into()));
     }
 
     fn stop_mic(&mut self) {
         if let Some(mic) = &mut self.mic {
             mic.capture.stop();
+            mic.pending = false;
             mic.level.store(MIC_SILENCE_DB.to_bits(), Ordering::Relaxed);
-            if mic.status == MicStatus::Running {
+            if matches!(mic.status, MicStatus::Running | MicStatus::Starting) {
                 mic.status = MicStatus::Off;
             }
         }
@@ -345,9 +382,11 @@ impl<B: PortBackend> DeviceManager<B> {
                 }
                 self.mic = Some(Mic {
                     capture,
+                    threshold: Arc::new(AtomicU32::new(settings.threshold_db().to_bits())),
                     settings,
                     status: MicStatus::Off,
                     level: Arc::new(AtomicU32::new(MIC_SILENCE_DB.to_bits())),
+                    pending: false,
                 });
                 self.known.insert(
                     id.clone(),
@@ -374,6 +413,15 @@ impl<B: PortBackend> DeviceManager<B> {
                 self.mic = None;
                 self.known.remove(&id);
             }
+        }
+    }
+
+    /// Changes the detection sensitivity of a running capture without restarting it.
+    pub fn set_microphone_sensitivity_db(&mut self, sensitivity_db: f32) {
+        if let Some(mic) = &mut self.mic {
+            mic.settings.sensitivity_db = sensitivity_db;
+            mic.threshold
+                .store(mic.settings.threshold_db().to_bits(), Ordering::Relaxed);
         }
     }
 
@@ -960,7 +1008,11 @@ mod tests {
     struct FakeCapture {
         sink: Arc<Mutex<Option<AudioSink>>>,
         fail: Option<String>,
+        /// Fails in `poll_start` instead of `start`.
+        fail_late: Option<String>,
         started: Arc<Mutex<Vec<Option<String>>>>,
+        /// `poll_start` answers "still opening" this many times first.
+        opening_polls: Arc<Mutex<usize>>,
     }
 
     impl AudioCapture for FakeCapture {
@@ -971,6 +1023,14 @@ mod tests {
             }
             *self.sink.lock().unwrap() = Some(sink);
             Ok(())
+        }
+        fn poll_start(&mut self) -> Option<Result<(), String>> {
+            let mut n = self.opening_polls.lock().unwrap();
+            if *n > 0 {
+                *n -= 1;
+                return None;
+            }
+            Some(self.fail_late.clone().map_or(Ok(()), Err))
         }
         fn stop(&mut self) {
             *self.sink.lock().unwrap() = None;
@@ -1160,6 +1220,70 @@ mod tests {
         assert!(matches!(&ev[..], [DeviceEvent::Disconnected(_), DeviceEvent::Connected(_)]));
         assert_eq!(cap.started.lock().unwrap().len(), 2);
         assert_eq!(m.microphone_status(), MicStatus::Running);
+    }
+
+    #[test]
+    fn mic_sensitivity_change_does_not_restart_and_applies_live() {
+        let cap = FakeCapture::default();
+        let mut m = mic_mgr(&cap, true);
+        let t0 = Instant::now();
+        m.poll(t0);
+        // 0.01 amplitude is about -43 dBFS: above the default -48 dB threshold.
+        let quiet_note = sine(440.0, 0.3, 44100, 0.01);
+        m.set_microphone_sensitivity_db(12.0); // threshold -36 dB
+        cap.feed(&quiet_note, 44100);
+        assert!(keys(&m.poll(t0)).is_empty(), "too quiet at the raised threshold");
+        cap.feed(&vec![0.0; 22050], 44100);
+        assert!(keys(&m.poll(t0)).is_empty());
+        m.set_microphone_sensitivity_db(-12.0);
+        let mut audio = vec![0.0; 4410];
+        audio.extend(quiet_note);
+        cap.feed(&audio, 44100);
+        assert_eq!(keys(&m.poll(t0)), vec![(69, true)]);
+        assert_eq!(cap.started.lock().unwrap().len(), 1, "never restarted");
+        assert_eq!(m.microphone_status(), MicStatus::Running);
+    }
+
+    #[test]
+    fn mic_start_is_asynchronous() {
+        let cap = FakeCapture::default();
+        *cap.opening_polls.lock().unwrap() = 2;
+        let mut m = mic_mgr(&cap, true);
+        let t0 = Instant::now();
+        assert!(m.poll(t0).is_empty());
+        assert_eq!(m.microphone_status(), MicStatus::Starting);
+        assert!(m.poll(t0).is_empty());
+        assert_eq!(m.microphone_status(), MicStatus::Starting);
+        let ev = m.poll(t0);
+        assert!(matches!(&ev[..], [DeviceEvent::Connected(_)]));
+        assert_eq!(m.microphone_status(), MicStatus::Running);
+    }
+
+    #[test]
+    fn mic_async_start_failure_and_disable_while_starting() {
+        let cap = FakeCapture {
+            fail_late: Some("denied".into()),
+            ..Default::default()
+        };
+        *cap.opening_polls.lock().unwrap() = 1;
+        let mut m = mic_mgr(&cap, true);
+        let t0 = Instant::now();
+        m.poll(t0);
+        assert_eq!(m.microphone_status(), MicStatus::Starting);
+        m.poll(t0);
+        assert_eq!(m.microphone_status(), MicStatus::Unavailable("denied".into()));
+
+        let cap = FakeCapture::default();
+        *cap.opening_polls.lock().unwrap() = 5;
+        let mut m = mic_mgr(&cap, true);
+        m.poll(t0);
+        m.set_settings(
+            &id(MIC),
+            DeviceSettings { enabled: false, game_sound: false },
+        );
+        m.poll(t0);
+        assert_eq!(m.microphone_status(), MicStatus::Off);
+        assert!(cap.sink.lock().unwrap().is_none(), "pending capture stopped");
     }
 
     #[test]

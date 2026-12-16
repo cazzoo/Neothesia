@@ -130,6 +130,11 @@ impl PlySettingsScene {
                     .is_some_and(|s| s.enabled);
                 ctx.midi_input.set_microphone(enabled, settings, &mut ctx.config);
             }
+            SettingsInteraction::MicrophoneSensitivityChanged(settings) => {
+                ctx.midi_input
+                    .set_microphone_sensitivity(settings, &mut ctx.config);
+            }
+            SettingsInteraction::MicrophoneSensitivityCommitted => ctx.config.save(),
             SettingsInteraction::CalibrateMicrophone => {
                 self.pending_nav_event = Some(NeothesiaEvent::ShowMicCalibration);
             }

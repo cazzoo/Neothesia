@@ -90,6 +90,7 @@ impl OutputConnection {
         }
     }
     pub fn stop_all(&self) {
+        crate::mic_filter::clear_output();
         match self {
             OutputConnection::Midi(b) => b.stop_all(),
             #[cfg(feature = "synth")]

@@ -84,6 +84,10 @@ impl MacroquadNeothesia {
         if !events.is_empty() {
             let mic_latency_ms = self.context.midi_input.mic_latency_ms();
             for event in &events {
+                if matches!(event, devices::DeviceEvent::Disconnected(id) if id.0 == devices::MIC_ID)
+                {
+                    self.mic_guard.reset();
+                }
                 let routed = crate::device_routing::route(
                     event,
                     self.context.midi_input.settings(),
@@ -95,7 +99,7 @@ impl MacroquadNeothesia {
                 {
                     let now = crate::mic_filter::now_secs();
                     let keep = crate::mic_filter::with_sounding(|s| {
-                        self.mic_guard.keep(s, message, now)
+                        self.mic_guard.keep(s, message, now, mic_latency_ms)
                     });
                     if !keep {
                         continue;

@@ -3,15 +3,15 @@
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::{
-    sync::mpsc::{Sender, channel},
+    sync::mpsc::{Receiver, Sender, TryRecvError, channel},
     thread::JoinHandle,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Receives mono samples and the sample rate they were captured at.
 pub type AudioSink = Box<dyn FnMut(&[f32], u32) + Send>;
 
-/// How long `CpalCapture::start` waits for the capture thread to open the stream.
+/// How long `CpalCapture` waits for the capture thread to open the stream.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq)]
@@ -47,22 +47,39 @@ impl MicSettings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MicStatus {
     Off,
+    /// The capture is being opened (it can block on a permission prompt).
+    Starting,
     Running,
     Unavailable(String),
 }
 
 pub trait AudioCapture: Send {
-    /// Starts capturing from `device` (`None` = default input). `sink` is called from the
-    /// audio thread with mono samples and their sample rate.
+    /// Begins capturing from `device` (`None` = default input). `sink` is called from the
+    /// audio thread with mono samples and their sample rate. Must not block: opening may
+    /// finish later, see `poll_start`.
     fn start(&mut self, device: Option<&str>, sink: AudioSink) -> Result<(), String>;
+    /// Result of the latest `start`: `None` while it is still opening.
+    fn poll_start(&mut self) -> Option<Result<(), String>> {
+        Some(Ok(()))
+    }
     fn stop(&mut self);
     fn list_inputs(&self) -> Result<Vec<String>, String>;
 }
 
+/// A capture thread that has not reported yet.
+struct Pending {
+    stop: Sender<()>,
+    thread: JoinHandle<()>,
+    ready: Receiver<Result<(), String>>,
+    since: Instant,
+}
+
 /// Capture through the platform's audio host. The stream lives on its own thread because
-/// `cpal::Stream` is not `Send` everywhere.
+/// `cpal::Stream` is not `Send` everywhere; opening happens there too, so `start` never
+/// blocks the caller.
 #[derive(Default)]
 pub struct CpalCapture {
+    pending: Option<Pending>,
     running: Option<(Sender<()>, JoinHandle<()>)>,
 }
 
@@ -98,24 +115,46 @@ impl AudioCapture for CpalCapture {
                 }
             })
             .map_err(|e| format!("cannot start capture thread: {e}"))?;
-        match ready_rx.recv_timeout(START_TIMEOUT) {
+        self.pending = Some(Pending {
+            stop: stop_tx,
+            thread,
+            ready: ready_rx,
+            since: Instant::now(),
+        });
+        Ok(())
+    }
+
+    fn poll_start(&mut self) -> Option<Result<(), String>> {
+        let p = self.pending.as_ref()?;
+        match p.ready.try_recv() {
             Ok(Ok(())) => {
-                self.running = Some((stop_tx, thread));
-                Ok(())
+                let p = self.pending.take()?;
+                self.running = Some((p.stop, p.thread));
+                Some(Ok(()))
             }
             Ok(Err(e)) => {
-                let _ = thread.join();
-                Err(e)
+                let p = self.pending.take()?;
+                let _ = p.thread.join();
+                Some(Err(e))
             }
-            Err(_) => {
-                // Let the thread exit by itself if it ever gets that far.
-                drop(stop_tx);
-                Err("timed out opening the audio input".into())
+            Err(TryRecvError::Empty) if p.since.elapsed() < START_TIMEOUT => None,
+            Err(TryRecvError::Empty) => {
+                // Dropping the sender lets the thread exit by itself if it ever gets that far.
+                self.pending = None;
+                Some(Err("timed out opening the audio input".into()))
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.pending = None;
+                Some(Err("the capture thread ended unexpectedly".into()))
             }
         }
     }
 
     fn stop(&mut self) {
+        // A still-opening thread is detached: it sees the stop request and closes by itself.
+        if let Some(p) = self.pending.take() {
+            let _ = p.stop.send(());
+        }
         if let Some((stop, thread)) = self.running.take() {
             let _ = stop.send(());
             let _ = thread.join();
@@ -201,7 +240,15 @@ mod tests {
     fn cpal_capture_fails_gracefully_without_device() {
         // Containers and CI have no audio input: this must be an Err, never a panic.
         let mut c = CpalCapture::new();
-        let r = c.start(Some("definitely not a device"), Box::new(|_, _| {}));
+        assert!(c.start(Some("definitely not a device"), Box::new(|_, _| {})).is_ok());
+        let t0 = Instant::now();
+        let r = loop {
+            if let Some(r) = c.poll_start() {
+                break r;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(10), "never finished");
+            std::thread::sleep(Duration::from_millis(5));
+        };
         assert!(r.is_err());
         c.stop();
         let _ = c.list_inputs();

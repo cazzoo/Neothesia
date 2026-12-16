@@ -13,6 +13,10 @@ pub enum SettingsInteraction {
     DeviceSettingsChanged(DeviceId, DeviceSettings),
     LumiSettingsChanged(DeviceId, neothesia_core::config::LumiSettingsV1),
     MicrophoneSettingsChanged(neothesia_core::config::MicSettingsV1),
+    /// Live sensitivity while the slider moves: applied without restarting, not saved.
+    MicrophoneSensitivityChanged(neothesia_core::config::MicSettingsV1),
+    /// The sensitivity slider was released: save the config.
+    MicrophoneSensitivityCommitted,
     CalibrateMicrophone,
     OutputDeviceSelected(String),
     AudioGainChanged(f32),

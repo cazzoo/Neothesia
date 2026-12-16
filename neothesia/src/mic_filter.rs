@@ -8,12 +8,22 @@ use std::time::Instant;
 use devices::DeviceKind;
 use midi_file::midly::MidiMessage;
 
-/// How long after a game note ends the microphone may still hear it.
+/// Base time after a game note ends during which the microphone may still hear it.
 const GUARD_TAIL_SECS: f64 = 0.150;
+/// Detector delay (>= 2 analysis windows plus channel/poll delay) added to the tail.
+const DETECTOR_DELAY_SECS: f64 = 0.060;
+/// A note sounding longer than this stops guarding (its NoteOff was probably lost).
+const MAX_GUARD_SECS: f64 = 30.0;
+
+/// How long after a game note ends the microphone may still report it: the base tail plus
+/// the calibrated round-trip latency plus the detector delay.
+pub fn guard_tail_secs(latency_ms: f32) -> f64 {
+    GUARD_TAIL_SECS + (latency_ms.max(0.0) as f64) / 1000.0 + DETECTOR_DELAY_SECS
+}
 
 #[derive(Debug, Clone, Copy)]
 enum NoteState {
-    Sounding,
+    SoundingSince(f64),
     ReleasedAt(f64),
 }
 
@@ -24,8 +34,8 @@ pub struct SoundingNotes {
 }
 
 impl SoundingNotes {
-    pub fn note_on(&mut self, note: u8, _now: f64) {
-        self.notes.insert(note, NoteState::Sounding);
+    pub fn note_on(&mut self, note: u8, now: f64) {
+        self.notes.insert(note, NoteState::SoundingSince(now));
     }
 
     pub fn note_off(&mut self, note: u8, now: f64) {
@@ -34,11 +44,16 @@ impl SoundingNotes {
         }
     }
 
-    /// Sounding now, or released less than 150 ms ago.
-    pub fn is_guarded(&self, note: u8, now: f64) -> bool {
+    /// Forget everything (stop-all, All Notes Off).
+    pub fn clear(&mut self) {
+        self.notes.clear();
+    }
+
+    /// Sounding now (for at most 30 s), or released less than `tail_secs` ago.
+    pub fn is_guarded(&self, note: u8, now: f64, tail_secs: f64) -> bool {
         match self.notes.get(&note) {
-            Some(NoteState::Sounding) => true,
-            Some(NoteState::ReleasedAt(t)) => now - t < GUARD_TAIL_SECS,
+            Some(NoteState::SoundingSince(t)) => now - t < MAX_GUARD_SECS,
+            Some(NoteState::ReleasedAt(t)) => now - t < tail_secs,
             None => false,
         }
     }
@@ -51,6 +66,12 @@ impl SoundingNotes {
             }
             MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. } => {
                 self.note_off(key.as_int(), now)
+            }
+            // All Sound Off (120) / All Notes Off (123).
+            MidiMessage::Controller { controller, .. }
+                if matches!(controller.as_int(), 120 | 123) =>
+            {
+                self.clear()
             }
             _ => {}
         }
@@ -65,28 +86,39 @@ pub fn timing_offset_secs(device_kind: DeviceKind, mic_latency_ms: f32) -> f64 {
     }
 }
 
-/// Drops guarded microphone NoteOns and the matching NoteOffs.
+/// Drops guarded microphone NoteOns; a NoteOff is forwarded iff its NoteOn was.
 #[derive(Debug, Default)]
 pub struct MicGuard {
-    dropped: HashSet<u8>,
+    forwarded: HashSet<u8>,
 }
 
 impl MicGuard {
     /// `true` when the microphone message should be passed on.
-    pub fn keep(&mut self, sounding: &SoundingNotes, message: &MidiMessage, now: f64) -> bool {
+    pub fn keep(
+        &mut self,
+        sounding: &SoundingNotes,
+        message: &MidiMessage,
+        now: f64,
+        latency_ms: f32,
+    ) -> bool {
         match message {
             MidiMessage::NoteOn { key, .. } => {
                 let note = key.as_int();
-                if sounding.is_guarded(note, now) {
-                    self.dropped.insert(note);
+                if sounding.is_guarded(note, now, guard_tail_secs(latency_ms)) {
                     false
                 } else {
+                    self.forwarded.insert(note);
                     true
                 }
             }
-            MidiMessage::NoteOff { key, .. } => !self.dropped.remove(&key.as_int()),
+            MidiMessage::NoteOff { key, .. } => self.forwarded.remove(&key.as_int()),
             _ => true,
         }
+    }
+
+    /// Forget forwarded notes (the microphone stopped).
+    pub fn reset(&mut self) {
+        self.forwarded.clear();
     }
 }
 
@@ -103,6 +135,13 @@ pub fn record_output(message: &MidiMessage) {
     let now = now_secs();
     if let Ok(mut g) = SOUNDING.lock() {
         g.get_or_insert_with(SoundingNotes::default).observe(message, now);
+    }
+}
+
+/// Forget all notes the game is sounding (stop-all).
+pub fn clear_output() {
+    if let Ok(mut g) = SOUNDING.lock() {
+        g.get_or_insert_with(SoundingNotes::default).clear();
     }
 }
 
@@ -124,42 +163,108 @@ mod tests {
         MidiMessage::NoteOff { key: u7::new(n), vel: u7::new(0) }
     }
 
+    fn cc(c: u8) -> MidiMessage {
+        MidiMessage::Controller { controller: u7::new(c), value: u7::new(0) }
+    }
+    const T: f64 = 0.210; // tail with zero latency: 150 + 60 ms
+
     #[test]
     fn guard_drops_game_sounded_note() {
         let mut s = SoundingNotes::default();
         s.note_on(60, 1.0);
-        assert!(s.is_guarded(60, 1.5));
+        assert!(s.is_guarded(60, 1.5, T));
         let mut g = MicGuard::default();
-        assert!(!g.keep(&s, &on(60), 1.5));
-        assert!(!g.keep(&s, &off(60), 1.6), "matching off is dropped too");
-        assert!(g.keep(&s, &off(60), 1.7), "stray off passes once");
+        assert!(!g.keep(&s, &on(60), 1.5, 0.0));
+        assert!(!g.keep(&s, &off(60), 1.6, 0.0), "off of a dropped on is dropped");
+        assert!(!g.keep(&s, &off(60), 1.7, 0.0), "stray off is dropped too");
     }
 
     #[test]
-    fn guard_expires_after_150ms() {
+    fn guard_tail_includes_latency_and_detector_delay() {
+        assert!((guard_tail_secs(0.0) - 0.210).abs() < 1e-9);
+        assert!((guard_tail_secs(100.0) - 0.310).abs() < 1e-9);
+        assert!((guard_tail_secs(-50.0) - 0.210).abs() < 1e-9, "negative latency clamped");
         let mut s = SoundingNotes::default();
         s.note_on(60, 1.0);
         s.note_off(60, 2.0);
-        assert!(s.is_guarded(60, 2.10));
-        assert!(!s.is_guarded(60, 2.16));
-        assert!(MicGuard::default().keep(&s, &on(60), 2.16));
+        let tail = guard_tail_secs(100.0);
+        assert!(s.is_guarded(60, 2.30, tail));
+        assert!(!s.is_guarded(60, 2.32, tail));
+    }
+
+    #[test]
+    fn guard_expires_after_tail() {
+        let mut s = SoundingNotes::default();
+        s.note_on(60, 1.0);
+        s.note_off(60, 2.0);
+        assert!(s.is_guarded(60, 2.20, T));
+        assert!(!s.is_guarded(60, 2.22, T));
+        assert!(MicGuard::default().keep(&s, &on(60), 2.22, 0.0));
     }
 
     #[test]
     fn guard_ignores_other_notes() {
         let mut s = SoundingNotes::default();
         s.note_on(60, 1.0);
-        assert!(!s.is_guarded(61, 1.0));
-        assert!(MicGuard::default().keep(&s, &on(61), 1.0));
+        assert!(!s.is_guarded(61, 1.0, T));
+        assert!(MicGuard::default().keep(&s, &on(61), 1.0, 0.0));
     }
 
     #[test]
     fn observe_tracks_messages() {
         let mut s = SoundingNotes::default();
         s.observe(&on(64), 0.0);
-        assert!(s.is_guarded(64, 5.0));
+        assert!(s.is_guarded(64, 5.0, T));
         s.observe(&off(64), 5.0);
-        assert!(!s.is_guarded(64, 6.0));
+        assert!(!s.is_guarded(64, 6.0, T));
+    }
+
+    #[test]
+    fn all_notes_off_and_clear_release_guard() {
+        for msg in [cc(123), cc(120)] {
+            let mut s = SoundingNotes::default();
+            s.observe(&on(64), 0.0);
+            s.observe(&msg, 1.0);
+            assert!(!s.is_guarded(64, 1.0, T));
+        }
+        let mut s = SoundingNotes::default();
+        s.observe(&on(64), 0.0);
+        s.observe(&cc(7), 1.0);
+        assert!(s.is_guarded(64, 1.0, T), "other controllers do not clear");
+        s.clear();
+        assert!(!s.is_guarded(64, 1.0, T));
+    }
+
+    #[test]
+    fn sounding_note_stops_guarding_after_30s() {
+        let mut s = SoundingNotes::default();
+        s.note_on(60, 0.0);
+        assert!(s.is_guarded(60, 29.0, T));
+        assert!(!s.is_guarded(60, 31.0, T));
+    }
+
+    #[test]
+    fn restrike_straddling_guard_expiry_is_balanced() {
+        let mut s = SoundingNotes::default();
+        s.note_on(60, 1.0);
+        s.note_off(60, 2.0);
+        let mut g = MicGuard::default();
+        // First hit lands inside the tail: dropped together with its off.
+        assert!(!g.keep(&s, &on(60), 2.10, 0.0));
+        assert!(!g.keep(&s, &off(60), 2.15, 0.0));
+        // Restrike after the tail expired: forwarded, and so is its off.
+        assert!(g.keep(&s, &on(60), 2.25, 0.0));
+        assert!(g.keep(&s, &off(60), 2.40, 0.0));
+        assert!(!g.keep(&s, &off(60), 2.50, 0.0), "no further off");
+    }
+
+    #[test]
+    fn reset_forgets_forwarded_notes() {
+        let s = SoundingNotes::default();
+        let mut g = MicGuard::default();
+        assert!(g.keep(&s, &on(60), 1.0, 0.0));
+        g.reset();
+        assert!(!g.keep(&s, &off(60), 1.1, 0.0));
     }
 
     #[test]

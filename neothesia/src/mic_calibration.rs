@@ -18,6 +18,15 @@ const MIN_ONSETS: usize = 5;
 const MAX_SPREAD_MS: f32 = 80.0;
 /// MIDI note of the click sound; the detector must ignore it during calibration.
 pub const CLICK_NOTE: u8 = 96;
+/// The only note (C4) the calibration counts as the player's response.
+pub const ONSET_NOTE: u8 = 60;
+
+/// `true` for a NoteOn of `ONSET_NOTE`; harmonics, subharmonics and the click are ignored.
+pub fn is_calibration_onset(message: &midi_file::midly::MidiMessage) -> bool {
+    matches!(message,
+        midi_file::midly::MidiMessage::NoteOn { key, vel }
+            if vel.as_int() > 0 && key.as_int() == ONSET_NOTE)
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CalibrationResult {
@@ -76,7 +85,8 @@ pub fn latency_from_onsets(clicks: &[f64], onsets: &[f64]) -> Result<f32, Calibr
     if max - min > MAX_SPREAD_MS {
         return Err(CalibrationResult::TooInconsistent);
     }
-    Ok(median(&offsets))
+    // Anticipating the click gives a negative delay; the stored latency is never negative.
+    Ok(median(&offsets).max(0.0))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -180,6 +190,25 @@ mod tests {
         onsets[1] = c[1] + 0.25;
         let ms = latency_from_onsets(&c, &onsets).unwrap();
         assert!((ms - 90.0).abs() < 6.0, "{ms}");
+    }
+
+    #[test]
+    fn negative_median_latency_is_clamped_to_zero() {
+        let c = clicks();
+        let onsets: Vec<f64> = c.iter().map(|c| c - 0.03).collect();
+        assert_eq!(latency_from_onsets(&c, &onsets), Ok(0.0));
+    }
+
+    #[test]
+    fn only_middle_c_counts_as_onset() {
+        use midi_file::midly::{MidiMessage, num::u7};
+        let on = |n| MidiMessage::NoteOn { key: u7::new(n), vel: u7::new(90) };
+        assert!(is_calibration_onset(&on(60)));
+        for n in [CLICK_NOTE, 48, 72, 84, 59, 61] {
+            assert!(!is_calibration_onset(&on(n)), "{n}");
+        }
+        assert!(!is_calibration_onset(&MidiMessage::NoteOn { key: u7::new(60), vel: u7::new(0) }));
+        assert!(!is_calibration_onset(&MidiMessage::NoteOff { key: u7::new(60), vel: u7::new(0) }));
     }
 
     #[test]
