@@ -212,7 +212,7 @@ fn render_lumi_panel(
 
 /// Text summarising the calibration of the microphone.
 pub fn mic_calibration_label(m: &MicSettingsV1) -> String {
-    if m.latency_ms > 0.0 {
+    if m.calibrated {
         format!("Delay {:.0} ms · noise {:.0} dB", m.latency_ms, m.noise_floor_db)
     } else {
         "Not calibrated".to_string()
@@ -553,7 +553,10 @@ mod tests {
         assert_eq!(mic_calibration_label(&m), "Not calibrated");
         m.latency_ms = 85.0;
         m.noise_floor_db = -52.0;
+        m.calibrated = true;
         assert_eq!(mic_calibration_label(&m), "Delay 85 ms · noise -52 dB");
+        m.latency_ms = 0.0;
+        assert_eq!(mic_calibration_label(&m), "Delay 0 ms · noise -52 dB");
         let inputs = vec!["A".to_string(), "B".to_string()];
         assert_eq!(next_mic_input(None, &inputs), Some("A".into()));
         assert_eq!(next_mic_input(Some("A"), &inputs), Some("B".into()));

@@ -47,6 +47,7 @@ impl MicCalibrationScene {
             ctx.config.mic_settings(devices::MIC_ID).cloned().unwrap_or_default();
         settings.latency_ms = latency_ms;
         settings.noise_floor_db = noise_floor_db;
+        settings.calibrated = true;
         let enabled = ctx
             .midi_input
             .settings()

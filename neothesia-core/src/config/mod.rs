@@ -663,6 +663,7 @@ mod tests {
             latency_ms: 85.0,
             noise_floor_db: -52.0,
             sensitivity_db: 3.0,
+            calibrated: true,
         };
         cfg.set_mic_settings("Microphone", m.clone());
         assert_eq!(cfg.mic_settings("Microphone"), Some(&m));

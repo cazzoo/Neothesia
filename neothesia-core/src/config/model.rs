@@ -381,6 +381,9 @@ pub struct MicSettingsV1 {
     /// -12..=12 dB shift of the detection threshold.
     #[serde(default)]
     pub sensitivity_db: f32,
+    /// True once a calibration has been accepted (a 0 ms delay is valid).
+    #[serde(default)]
+    pub calibrated: bool,
 }
 
 fn default_mic_noise_floor_db() -> f32 {
@@ -394,6 +397,7 @@ impl Default for MicSettingsV1 {
             latency_ms: 0.0,
             noise_floor_db: default_mic_noise_floor_db(),
             sensitivity_db: 0.0,
+            calibrated: false,
         }
     }
 }
