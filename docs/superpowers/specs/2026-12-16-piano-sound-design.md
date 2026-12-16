@@ -61,3 +61,6 @@ User approved the design built on A.
 6. **Migration**: `soundfont_folders` keep their meaning (user folders). A saved selection pointing to a missing file falls back to bundled `default.sf2`, keeps the old entry in config, and the page shows "Missing: <name>" so nothing is silently forgotten.
 7. **Per-bank tone keyed by full path** (bundled/imported banks by file name inside their folder), so same-named banks in different folders don't collide.
 8. **`.sf3`**: enable oxisynth's `sf3` feature (adds `lewton`, MIT/Apache-2.0, pure Rust). Verified by compiling plus a load test only if a small free `.sf3` fixture can be generated or found with a compatible licence; otherwise compile-only, stated in the report.
+
+## Post-review note
+Song playback currently sends every waterfall note on channel 0 (the player's channel), so forwarding a song's ProgramChange events would turn the whole song and the player's keys into that instrument. Forwarding was removed; all song notes play on the chosen piano. Per-channel song instruments (goal 6, "other song channels keep their GM instrument") need playback to keep each note's original channel first — deferred. The router already supports it.
