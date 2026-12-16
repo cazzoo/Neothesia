@@ -56,20 +56,23 @@ pub enum PracticePart {
     New,
 }
 
+/// `(course_id, lesson_id)`.
+pub type LessonKey = (String, String);
+
 fn passed(p: &LessonProgress) -> bool {
     p.best_stars >= 1
 }
 
 /// Build the session: Warm-up, Review, New. Missing parts are left out.
-/// Lesson ids are expected to be unique across the loaded courses.
+/// Lessons are identified by `(course_id, lesson_id)`.
 pub fn todays_practice(
     courses: &[Course],
     progress: &[LessonProgress],
     weak_tags: &[String],
     today: i64,
-) -> Vec<(PracticePart, String)> {
+) -> Vec<(PracticePart, LessonKey)> {
     // Passed lessons in course order, with their progress.
-    let mut passed_lessons: Vec<(usize, &super::model::Lesson, &LessonProgress)> = Vec::new();
+    let mut passed_lessons: Vec<(usize, &str, &super::model::Lesson, &LessonProgress)> = Vec::new();
     let mut order = 0;
     for course in courses {
         for lesson in course.lessons() {
@@ -78,7 +81,7 @@ pub fn todays_practice(
                 .find(|p| p.course_id == course.id && p.lesson_id == lesson.id)
                 && passed(p)
             {
-                passed_lessons.push((order, lesson, p));
+                passed_lessons.push((order, course.id.as_str(), lesson, p));
             }
             order += 1;
         }
@@ -87,20 +90,22 @@ pub fn todays_practice(
     // Review: earliest due first, course order breaks ties.
     let review = passed_lessons
         .iter()
-        .filter(|(_, _, p)| is_due(effective_due_day(p, today), today))
-        .min_by_key(|(order, _, p)| (effective_due_day(p, today), *order))
-        .map(|(_, l, _)| l.id.clone());
+        .filter(|(_, _, _, p)| is_due(effective_due_day(p, today), today))
+        .min_by_key(|(order, _, _, p)| (effective_due_day(p, today), *order))
+        .map(|(_, c, l, _)| (c.to_string(), l.id.clone()));
 
     // Warm-up: weakest technique first, else the most recently passed lesson.
     let candidates = || {
         passed_lessons
             .iter()
-            .filter(|(_, l, _)| Some(&l.id) != review.as_ref())
+            .filter(|(_, c, l, _)| {
+                review.as_ref().is_none_or(|(rc, rl)| !(rc == c && rl == &l.id))
+            })
     };
     let by_tag = weak_tags.iter().find_map(|tag| {
         candidates()
-            .filter(|(_, l, _)| l.tags.iter().any(|t| t == tag))
-            .min_by(|(oa, _, a), (ob, _, b)| {
+            .filter(|(_, _, l, _)| l.tags.iter().any(|t| t == tag))
+            .min_by(|(oa, _, _, a), (ob, _, _, b)| {
                 a.best_stars
                     .cmp(&b.best_stars)
                     .then(a.best_accuracy.total_cmp(&b.best_accuracy))
@@ -108,8 +113,8 @@ pub fn todays_practice(
             })
     });
     let warm_up = by_tag
-        .or_else(|| candidates().max_by_key(|(order, _, p)| (p.last_day, *order)))
-        .map(|(_, l, _)| l.id.clone());
+        .or_else(|| candidates().max_by_key(|(order, _, _, p)| (p.last_day, *order)))
+        .map(|(_, c, l, _)| (c.to_string(), l.id.clone()));
 
     // New: next unlocked, unstarred, unskipped lesson of the first course that has one.
     let new = courses.iter().find_map(|course| {
@@ -125,7 +130,7 @@ pub fn todays_practice(
                 p.is_none_or(|p| p.best_stars == 0 && !p.skipped)
                     && is_unlocked(course, &progress_here, &l.id)
             })
-            .map(|l| l.id.clone())
+            .map(|l| (course.id.clone(), l.id.clone()))
     });
 
     let mut out = Vec::new();
@@ -158,6 +163,10 @@ mod tests {
             beats_per_bar: 4,
             goal: 0.8,
         }
+    }
+
+    fn k(id: &str) -> LessonKey {
+        ("c".to_string(), id.to_string())
     }
 
     fn course() -> Course {
@@ -239,7 +248,7 @@ mod tests {
         // Nothing played: only the first lesson as New.
         assert_eq!(
             todays_practice(&courses, &[], &[], 100),
-            vec![(PracticePart::New, "a".to_string())]
+            vec![(PracticePart::New, k("a"))]
         );
 
         // a passed yesterday (due today), b passed recently (not due), c is next.
@@ -248,23 +257,23 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                (PracticePart::WarmUp, "b".to_string()), // weak tag left_hand
-                (PracticePart::Review, "a".to_string()),
-                (PracticePart::New, "c".to_string()),
+                (PracticePart::WarmUp, k("b")), // weak tag left_hand
+                (PracticePart::Review, k("a")),
+                (PracticePart::New, k("c")),
             ]
         );
 
         // Fallback warm-up: no tag match -> most recently passed lesson.
         let got = todays_practice(&courses, &progress, &["leap".to_string()], 100);
-        assert_eq!(got[0], (PracticePart::WarmUp, "b".to_string()));
+        assert_eq!(got[0], (PracticePart::WarmUp, k("b")));
         let got = todays_practice(&courses, &progress, &[], 100);
-        assert_eq!(got[0], (PracticePart::WarmUp, "b".to_string()));
+        assert_eq!(got[0], (PracticePart::WarmUp, k("b")));
 
         // Nothing due: no review part.
         let calm = vec![prog("a", 1, 99, 102), prog("b", 2, 100, 103)];
         let got = todays_practice(&courses, &calm, &[], 100);
         assert!(got.iter().all(|(part, _)| *part != PracticePart::Review));
-        assert_eq!(got.last().unwrap(), &(PracticePart::New, "c".to_string()));
+        assert_eq!(got.last().unwrap(), &(PracticePart::New, k("c")));
 
         // Single passed lesson that is due: it is the Review, not duplicated as Warm-up.
         let one = vec![prog("a", 1, 99, 100)];
@@ -272,8 +281,8 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                (PracticePart::Review, "a".to_string()),
-                (PracticePart::New, "b".to_string())
+                (PracticePart::Review, k("a")),
+                (PracticePart::New, k("b"))
             ]
         );
 
@@ -284,12 +293,29 @@ mod tests {
             LessonProgress { skipped: true, ..prog("c", 0, 90, 0) },
         ];
         let got = todays_practice(&courses, &many, &[], 100);
-        assert!(got.contains(&(PracticePart::Review, "b".to_string())));
-        assert!(got.contains(&(PracticePart::New, "d".to_string())));
+        assert!(got.contains(&(PracticePart::Review, k("b"))));
+        assert!(got.contains(&(PracticePart::New, k("d"))));
 
         // Everything finished: only review/warm-up remain.
         let done: Vec<_> = ["a", "b", "c", "d"].iter().map(|id| prog(id, 3, 100, 101)).collect();
         let got = todays_practice(&courses, &done, &[], 100);
         assert!(got.iter().all(|(part, _)| *part != PracticePart::New));
+    }
+
+    #[test]
+    fn todays_practice_same_lesson_id_in_two_courses() {
+        let mut other = course();
+        other.id = "d".into();
+        let courses = [course(), other];
+        // "a" passed in course d only: it is the review, and c/a stays the new lesson.
+        let progress = vec![LessonProgress {
+            best_stars: 2,
+            last_day: 99,
+            due_day: 100,
+            ..LessonProgress::new("d", "a")
+        }];
+        let got = todays_practice(&courses, &progress, &[], 100);
+        assert_eq!(got[0], (PracticePart::Review, ("d".to_string(), "a".to_string())));
+        assert_eq!(got.last().unwrap(), &(PracticePart::New, k("a")));
     }
 }

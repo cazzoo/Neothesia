@@ -65,16 +65,21 @@ impl LessonScene {
             ctx.toast.show("Lesson not found".to_string());
             return None;
         };
-        let ladder = Ladder::new(lesson.hands, lesson.goal);
         let progress = ctx.song_library_db.lesson_progress(course_id).unwrap_or_default();
         let is_review = progress
             .iter()
             .any(|p| p.lesson_id == lesson_id && p.is_due(today()));
+        let ladder = if is_review {
+            Ladder::review(lesson.hands, lesson.goal)
+        } else {
+            Ladder::new(lesson.hands, lesson.goal)
+        };
         ctx.lesson = Some(LessonSession {
             course,
             lesson_id: lesson_id.to_string(),
             ladder,
             is_review,
+            review_penalized: false,
             passed_rungs: 0,
             last_accuracy: 0.0,
         });
@@ -91,7 +96,33 @@ impl LessonScene {
         let s = ctx.lesson.as_mut()?;
         s.last_accuracy = accuracy;
         let goal = s.lesson().map(|l| l.goal).unwrap_or(0.8);
+        let rung = s.ladder.current();
         let outcome = s.ladder.report(accuracy);
+        let lesson_hands = s.lesson().map(|l| l.hands);
+        let missed_target = outcome == RungOutcome::Failed
+            && rung.is_some_and(|r| {
+                !r.learn_mode && r.speed >= 1.0 && Some(r.hand) == lesson_hands
+            });
+        if missed_target && s.is_review && !s.review_penalized {
+            // A review that misses the target tempo counts as 0 stars for the schedule.
+            s.review_penalized = true;
+            let (course_id, lesson_id) = (s.course.id.clone(), s.lesson_id.clone());
+            let repo = &ctx.song_library_db;
+            if let Some(mut p) = repo
+                .lesson_progress(&course_id)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|p| p.lesson_id == lesson_id)
+            {
+                p.record_run(0, accuracy, today(), true);
+                if let Err(e) = repo.save_lesson_progress(&p) {
+                    log::warn!("Could not save lesson progress: {e}");
+                }
+            }
+        }
+        let Some(s) = ctx.lesson.as_mut() else {
+            return None;
+        };
         if outcome == RungOutcome::Passed {
             s.passed_rungs += 1;
         }
@@ -125,7 +156,7 @@ impl LessonScene {
         let stars = lesson_stars(s.ladder.final_accuracy(), goal);
         let course_id = s.course.id.clone();
         let lesson_id = s.lesson_id.clone();
-        let is_review = s.is_review;
+        let is_review = s.is_review && !s.review_penalized;
         let repo = &ctx.song_library_db;
         let mut p = repo
             .lesson_progress(&course_id)
@@ -319,6 +350,7 @@ impl PlyScene for LessonScene {
                         s.ladder = s.ladder.restart();
                         s.passed_rungs = 0;
                         s.is_review = false;
+                        s.review_penalized = false;
                     }
                     self.pending = self.start_rung(ctx);
                 }

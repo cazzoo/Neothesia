@@ -279,15 +279,9 @@ impl PracticeScene {
         let plan = todays_practice(&courses, &progress, &[], today());
         let items = plan
             .into_iter()
-            .filter_map(|(part, lesson_id)| {
-                courses.iter().find_map(|c| {
-                    c.lesson(&lesson_id).map(|l| PracticeItem {
-                        part,
-                        course_id: c.id.clone(),
-                        lesson_id: lesson_id.clone(),
-                        title: l.title.clone(),
-                    })
-                })
+            .filter_map(|(part, (course_id, lesson_id))| {
+                let lesson = courses.iter().find(|c| c.id == course_id)?.lesson(&lesson_id)?;
+                Some(PracticeItem { part, title: lesson.title.clone(), course_id, lesson_id })
             })
             .collect();
         Self { items, pending: None }

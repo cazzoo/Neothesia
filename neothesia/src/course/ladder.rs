@@ -47,6 +47,8 @@ pub struct Ladder {
     fails: u32,
     final_accuracy: Option<f32>,
     passed_sets: Vec<Hands>,
+    /// Short review ladder: lesson hands only, 80 % then 100 %.
+    review: bool,
 }
 
 fn hand_sets(hands: Hands) -> Vec<Hands> {
@@ -62,12 +64,27 @@ fn round2(v: f32) -> f32 {
 
 impl Ladder {
     pub fn new(hands: Hands, goal: f32) -> Self {
-        Self::build(hands, goal, &[])
+        Self::build(hands, goal, &[], false)
     }
 
-    fn build(hands: Hands, goal: f32, skip: &[Hands]) -> Self {
+    /// Short ladder for a spaced review: all the lesson's hands, timed at 80 % then
+    /// 100 %. No learn rung and no one-hand rungs; offers still apply.
+    pub fn review(hands: Hands, goal: f32) -> Self {
+        Self::build(hands, goal, &[], true)
+    }
+
+    fn build(hands: Hands, goal: f32, skip: &[Hands], review: bool) -> Self {
         let mut steps = Vec::new();
-        for set in hand_sets(hands) {
+        if review {
+            for speed in [0.8, 1.0] {
+                steps.push(Step {
+                    rung: Rung { hand: hands, learn_mode: false, speed },
+                    ends_set: speed >= 1.0,
+                });
+            }
+        }
+        let sets = if review { Vec::new() } else { hand_sets(hands) };
+        for set in sets {
             if set != hands && skip.contains(&set) {
                 continue;
             }
@@ -89,14 +106,15 @@ impl Ladder {
             idx: 0,
             fails: 0,
             final_accuracy: None,
-            passed_sets: Vec::new(),
+            passed_sets: skip.to_vec(),
+            review,
         }
     }
 
     /// A fresh ladder for retrying the lesson: hand sets already passed in this
-    /// attempt are skipped, the full-hands set always restarts.
+    /// visit stay skipped across any number of retries; the full-hands set always restarts.
     pub fn restart(&self) -> Self {
-        Self::build(self.hands, self.goal, &self.passed_sets)
+        Self::build(self.hands, self.goal, &self.passed_sets, self.review)
     }
 
     /// `None` once the lesson is finished.
@@ -345,8 +363,41 @@ mod tests {
         assert_eq!((first.hand, first.learn_mode), (Hands::Both, true));
         assert_eq!(again.remaining(), 6);
 
+        // Hands passed before a retry stay passed on the next one.
+        let mut a = Ladder::new(Hands::Both, 0.8);
+        for _ in 0..12 {
+            a.report(1.0); // RH and LH sets
+        }
+        let mut b = a.restart();
+        assert_eq!(b.remaining(), 6);
+        for _ in 0..6 {
+            b.report(1.0);
+        }
+        assert!(b.current().is_none());
+        let c = b.restart();
+        assert_eq!(c.remaining(), 6);
+        assert_eq!(c.current().unwrap().hand, Hands::Both);
+
         // Nothing passed yet: a restart is the full ladder.
         assert_eq!(Ladder::new(Hands::Both, 0.8).restart().remaining(), 18);
+    }
+
+    #[test]
+    fn review_ladder_is_short() {
+        let mut l = Ladder::review(Hands::Both, 0.8);
+        let seen = run_all_pass(&mut l);
+        let shape: Vec<_> = seen.iter().map(|r| (r.hand, r.learn_mode, r.speed)).collect();
+        assert_eq!(shape, vec![(Hands::Both, false, 0.8), (Hands::Both, false, 1.0)]);
+        assert_eq!(l.final_accuracy(), Some(1.0));
+        assert_eq!(Ladder::review(Hands::Left, 0.8).remaining(), 2);
+        assert_eq!(Ladder::review(Hands::Both, 0.8).restart().remaining(), 2);
+
+        // Offers still apply on a review rung.
+        let mut l = Ladder::review(Hands::Both, 0.8);
+        for _ in 0..3 {
+            l.report(0.1);
+        }
+        assert!(l.offers().contains(&Offer::SlowDown));
     }
 
     #[test]

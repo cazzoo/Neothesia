@@ -101,7 +101,7 @@ fn roman_degree(numeral: &str) -> Result<i32, String> {
 }
 
 /// Root-position triads on the major scale of `key` (`"C"`, `"G"`, `"Bb"`, or with an octave).
-/// Right hand defaults to octave 4, left hand to octave 3.
+/// The key's octave (default 4) is the right hand's; the left hand sits one octave below.
 pub fn chords(
     key: &str,
     progression: &[String],
@@ -114,6 +114,8 @@ pub fn chords(
     let len = value_beats(&value.to_string())?;
     let mut out = Vec::new();
     for (h, shift) in hand_shifts(hand) {
+        // A left-hand-only lesson sits an octave low too (Both already does).
+        let shift = if h == Hand::Left { -12 } else { shift };
         let mut i = 0;
         for _ in 0..repeats.max(1) {
             for numeral in progression {
@@ -208,6 +210,23 @@ mod tests {
         let rep = five_finger("C4", &[1, 3, 5], Hands::Right, 2, 2).unwrap();
         assert_eq!(rep.len(), 6);
         assert_eq!(rep[3].start_beats, 6.0);
+    }
+
+    #[test]
+    fn chords_left_hand_octave_below() {
+        let prog: Vec<String> = ["I", "IV"].iter().map(|s| s.to_string()).collect();
+        let rh = chords("C", &prog, Hands::Right, 1, 1).unwrap();
+        let lh = chords("C", &prog, Hands::Left, 1, 1).unwrap();
+        assert_eq!(rh.len(), lh.len());
+        for (r, l) in rh.iter().zip(&lh) {
+            assert_eq!(l.hand, Hand::Left);
+            assert_eq!(l.pitch + 12, r.pitch);
+        }
+        // Roots sit below middle C (upper chord tones may reach just past it).
+        assert!(lh.chunks(3).all(|c| c[0].pitch < 60));
+        let both = chords("C", &prog, Hands::Both, 1, 1).unwrap();
+        let both_lh: Vec<_> = both.iter().filter(|n| n.hand == Hand::Left).map(|n| n.pitch).collect();
+        assert_eq!(both_lh, lh.iter().map(|n| n.pitch).collect::<Vec<_>>());
     }
 
     #[test]

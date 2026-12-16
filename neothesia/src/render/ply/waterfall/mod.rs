@@ -237,13 +237,23 @@ impl PlyWaterfallRenderer {
     /// Notes still sounding or starting before `until`, coloured like the waterfall bars
     /// (theme colour by pitch class, dimmed for the non-right-hand channel).
     pub fn lumi_notes(&self, from: f32, until: f32) -> Vec<crate::lumi_driver::UpcomingNote> {
+        self.lumi_notes_where(from, until, |_| true)
+    }
+
+    /// Like `lumi_notes`, keeping only notes for which `keep` is true (a lesson's active hand).
+    pub fn lumi_notes_where(
+        &self,
+        from: f32,
+        until: f32,
+        keep: impl Fn(&MidiNote) -> bool,
+    ) -> Vec<crate::lumi_driver::UpcomingNote> {
         if !self.initialized || self.config.color_scheme.is_empty() {
             return Vec::new();
         }
         self.notes
             .inner()
             .iter()
-            .filter(|n| n.channel != 9)
+            .filter(|n| n.channel != 9 && keep(n))
             .filter_map(|n| {
                 let start = n.start.as_secs_f32();
                 let end = start + n.duration.as_secs_f32();

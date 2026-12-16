@@ -575,10 +575,16 @@ impl PlyPlayingScene {
         let speed = crate::lumi_driver::clamp_speed(self.speed_multiplier);
         let lead = ctx.lumi.lead();
         let window = lead.max(4.0);
+        // In a lesson rung only the active hand's notes are lit.
+        let lesson = self.lesson.as_ref();
         let notes = self
             .waterfall
             .as_ref()
-            .map(|w| w.lumi_notes(self.playback_time, self.playback_time + window * speed))
+            .map(|w| {
+                w.lumi_notes_where(self.playback_time, self.playback_time + window * speed, |n| {
+                    lesson.is_none_or(|l| l.play.is_scored(n))
+                })
+            })
             .unwrap_or_default();
         ctx.lumi_view = Some(crate::lumi_driver::SongView {
             now,
@@ -1351,16 +1357,18 @@ impl PlyPlayingScene {
             return None;
         }
 
+        // A lesson rung fixes speed and mode: only pause and leave work in it.
+        let locked = self.lesson.is_some();
         let btn_h = 20.0;
         let btn_y = bar_y + (bar_h - btn_h) / 2.0;
         let mut cx = bar_x + 12.0;
 
-        if mx >= cx && mx <= cx + btn_h && my >= btn_y && my <= btn_y + btn_h {
+        if !locked && mx >= cx && mx <= cx + btn_h && my >= btn_y && my <= btn_y + btn_h {
             self.speed_multiplier = (self.speed_multiplier - 0.1).max(0.0);
             return None;
         }
 
-        if mx >= cx + 62.0 && mx <= cx + 62.0 + btn_h && my >= btn_y && my <= btn_y + btn_h {
+        if !locked && mx >= cx + 62.0 && mx <= cx + 62.0 + btn_h && my >= btn_y && my <= btn_y + btn_h {
             self.speed_multiplier = (self.speed_multiplier + 0.1).max(0.0);
             return None;
         }
@@ -1381,7 +1389,7 @@ impl PlyPlayingScene {
         cx += 8.0;
 
         let wait_w = 50.0;
-        if mx >= cx && mx <= cx + wait_w {
+        if !locked && mx >= cx && mx <= cx + wait_w {
             self.wait_mode = !self.wait_mode;
             self.song.config.wait_mode = self.wait_mode;
             if !self.wait_mode {
@@ -1393,7 +1401,7 @@ impl PlyPlayingScene {
         cx += wait_w + 6.0;
 
         let loop_w = 50.0;
-        if mx >= cx && mx <= cx + loop_w {
+        if !locked && mx >= cx && mx <= cx + loop_w {
             self.looper_active = !self.looper_active;
             if self.looper_active {
                 let start = if self.looper_start > 0.0 {
@@ -1421,6 +1429,10 @@ impl PlyPlayingScene {
         let settings_dist = ((mx - settings_cx).powi(2) + (my - settings_cy).powi(2)).sqrt();
         if settings_dist <= settings_r {
             self.paused = true;
+            if locked {
+                // No resume bookkeeping: nothing of a rung may leak into a normal song.
+                return Some(NeothesiaEvent::ShowCourses);
+            }
             ctx.resume_playback_time = Some(self.playback_time);
             // Persist scene-local speed so new_resumed restores it (wait mode
             // travels in the song config clone below).
@@ -1960,10 +1972,11 @@ impl PlyScene for PlyPlayingScene {
         }
 
         // Arrow keys: speed adjustment
-        if is_key_pressed(KeyCode::Up) {
+        let rung_locked = self.lesson.is_some();
+        if !rung_locked && is_key_pressed(KeyCode::Up) {
             self.speed_multiplier = (self.speed_multiplier + 0.1).max(0.0);
         }
-        if is_key_pressed(KeyCode::Down) {
+        if !rung_locked && is_key_pressed(KeyCode::Down) {
             self.speed_multiplier = (self.speed_multiplier - 0.1).max(0.0);
         }
 
@@ -1992,7 +2005,7 @@ impl PlyScene for PlyPlayingScene {
         }
 
         // ── Vertical timeline seek interaction ──
-        if mouse_just_pressed || mouse_down {
+        if !rung_locked && (mouse_just_pressed || mouse_down) {
             self.handle_vertical_timeline_click(mouse_x, mouse_y, mouse_down, mouse_just_pressed);
         }
 
@@ -2169,7 +2182,7 @@ impl PlyScene for PlyPlayingScene {
                     lesson.play.rh_track,
                     lesson.play.lh_track,
                 );
-                let accuracy = crate::scene::courses::rung_accuracy(&expected, &lesson.hits);
+                let accuracy = crate::scene::courses::rung_accuracy(&expected, &lesson.hits, lesson.play.speed);
                 return Some(NeothesiaEvent::LessonRungDone { accuracy });
             }
             return Some(NeothesiaEvent::ShowScore {

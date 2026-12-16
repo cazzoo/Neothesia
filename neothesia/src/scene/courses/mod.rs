@@ -9,9 +9,16 @@ use midi_file::MidiNote;
 pub use course_page::{CoursesScene, PracticeScene};
 pub use lesson_scene::LessonScene;
 
-/// A hit counts when it lands this close (song seconds) to the expected note.
-/// Same as the "Okay" timing window used for songs.
+/// A hit counts when it lands this close (real seconds) to the expected note.
+/// Same as the "Okay" timing window used for songs at normal speed.
 pub const HIT_WINDOW_SECS: f32 = 0.2;
+
+/// The hit window in song seconds at `speed`: constant in real time, so a slow rung is
+/// no more forgiving than the song at full speed. Exactly `HIT_WINDOW_SECS` at 1.0.
+pub fn hit_window_song_secs(speed: f32) -> f32 {
+    let speed = if speed.is_finite() && speed > 0.0 { speed } else { 1.0 };
+    HIT_WINDOW_SECS * speed
+}
 
 fn track_active(active: Hands, rh_track: usize, lh_track: usize, track_id: usize) -> bool {
     match active {
@@ -36,7 +43,8 @@ pub fn scored_notes(
 /// Fraction of `expected` notes matched by a press of the same pitch within the timing
 /// window. Each press matches at most one note. Presses that match nothing (the other
 /// hand's notes, wrong notes) are ignored. No expected notes counts as fully played.
-pub fn rung_accuracy(expected: &[&MidiNote], hits: &[(u8, f32)]) -> f32 {
+pub fn rung_accuracy(expected: &[&MidiNote], hits: &[(u8, f32)], speed: f32) -> f32 {
+    let window = hit_window_song_secs(speed);
     if expected.is_empty() {
         return 1.0;
     }
@@ -48,7 +56,7 @@ pub fn rung_accuracy(expected: &[&MidiNote], hits: &[(u8, f32)]) -> f32 {
             .iter()
             .enumerate()
             .filter(|(i, (pitch, t))| {
-                !used[*i] && *pitch == note.note && (t - start).abs() <= HIT_WINDOW_SECS
+                !used[*i] && *pitch == note.note && (t - start).abs() <= window
             })
             .min_by(|(_, (_, a)), (_, (_, b))| (a - start).abs().total_cmp(&(b - start).abs()))
             .map(|(i, _)| i);
@@ -128,6 +136,8 @@ pub struct LessonSession {
     pub ladder: Ladder,
     /// This run is a spaced review of an already-passed lesson.
     pub is_review: bool,
+    /// A failed target-speed attempt of this review already counted as a 0-star review.
+    pub review_penalized: bool,
     /// Rungs passed so far (for the "Rung n/m" indicator).
     pub passed_rungs: usize,
     /// Accuracy of the latest rung, for cards.
@@ -256,10 +266,10 @@ mod tests {
         let expected = scored_notes(&all, Hands::Right, 1, 2);
         let right_only = [(60u8, 0.02f32), (62, 1.0)];
         let with_left = [(60u8, 0.02f32), (48, 0.0), (62, 1.0), (50, 1.0), (48, 0.5)];
-        assert_eq!(rung_accuracy(&expected, &right_only), 1.0);
-        assert_eq!(rung_accuracy(&expected, &with_left), 1.0);
+        assert_eq!(rung_accuracy(&expected, &right_only, 1.0), 1.0);
+        assert_eq!(rung_accuracy(&expected, &with_left, 1.0), 1.0);
         let partial = [(60u8, 0.02f32), (48, 0.0), (50, 1.0)];
-        assert_eq!(rung_accuracy(&expected, &partial), 0.5);
+        assert_eq!(rung_accuracy(&expected, &partial, 1.0), 0.5);
     }
 
     #[test]
@@ -267,9 +277,24 @@ mod tests {
         let all = vec![note(60, 0.0, 1), note(60, 1.0, 1)];
         let expected = scored_notes(&all, Hands::Right, 1, 2);
         // One press cannot satisfy two notes; far-off press does not count.
-        assert_eq!(rung_accuracy(&expected, &[(60, 0.5)]), 0.0);
-        assert_eq!(rung_accuracy(&expected, &[(60, 0.1), (60, 0.1)]), 0.5);
-        assert_eq!(rung_accuracy(&[], &[]), 1.0);
+        assert_eq!(rung_accuracy(&expected, &[(60, 0.5)], 1.0), 0.0);
+        assert_eq!(rung_accuracy(&expected, &[(60, 0.1), (60, 0.1)], 1.0), 0.5);
+        assert_eq!(rung_accuracy(&[], &[], 1.0), 1.0);
+    }
+
+    #[test]
+    fn hit_window_constant_in_real_time() {
+        assert_eq!(hit_window_song_secs(1.0), HIT_WINDOW_SECS);
+        assert!((hit_window_song_secs(0.5) - 0.1).abs() < 1e-6);
+        assert_eq!(hit_window_song_secs(0.0), HIT_WINDOW_SECS); // degenerate speed
+        // A press 0.15 song-seconds late is 0.25 real seconds at 60 % speed: a miss.
+        let all = vec![note(60, 1.0, 1)];
+        let expected = scored_notes(&all, Hands::Right, 1, 2);
+        let late = [(60u8, 1.15f32)];
+        assert_eq!(rung_accuracy(&expected, &late, 1.0), 1.0);
+        assert_eq!(rung_accuracy(&expected, &late, 0.6), 0.0);
+        let ok = [(60u8, 1.11f32)];
+        assert_eq!(rung_accuracy(&expected, &ok, 0.6), 1.0);
     }
 
     #[test]
