@@ -337,6 +337,7 @@ impl PlyScene for PracticeScene {
                 .map(|i| (i.course_id.clone(), i.lesson_id.clone()))
                 .collect();
             ctx.practice_run = true;
+            ctx.practice_passed = false;
             let first = &self.items[0];
             self.pending = Some(NeothesiaEvent::StartLesson {
                 course_id: first.course_id.clone(),

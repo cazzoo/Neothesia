@@ -515,8 +515,8 @@ pub struct PlyPlayingScene {
     /// Set when the player seeks, loops, changes speed or toggles wait mode mid-run: the
     /// recorded run is then saved untimed and ignored by the analysis.
     run_disturbed: bool,
-    /// Real seconds spent playing (not paused), for progression.
-    active_secs: f32,
+    /// Real seconds spent actually playing (key pressed in the last 5 s), for progression.
+    activity: crate::progress::events::ActivityTracker,
     /// The run was already reported to progression (it played to its end).
     run_reported: bool,
 }
@@ -587,7 +587,7 @@ impl PlyPlayingScene {
             lesson: None,
             presses: Vec::new(),
             run_disturbed: false,
-            active_secs: 0.0,
+            activity: Default::default(),
             run_reported: false,
         }
     }
@@ -994,6 +994,7 @@ impl PlyPlayingScene {
         self.waiting_for_notes.remove(&pressed_note);
         let t = self.playback_time + (time_offset_secs * self.speed_multiplier() as f64) as f32;
         self.presses.push((pressed_note, t));
+        self.activity.note_on();
         if self.lesson.is_some() {
             if let Some(l) = &mut self.lesson {
                 l.hits.push((pressed_note, t));
@@ -1074,8 +1075,10 @@ impl PlyPlayingScene {
             log::warn!("Could not save run: {e}");
         }
         self.run_reported = true;
-        let ev = crate::progress::events::run_event_from_record(&run, self.active_secs, self.run_devices(ctx));
-        ctx.progress_event(ev);
+        let ev = crate::progress::events::run_event_from_record(&run, self.activity.active_secs(), self.run_devices(ctx));
+        if let Some(ev) = crate::progress::events::report_if_played(ev, self.presses.len()) {
+            ctx.progress_event(ev);
+        }
     }
 
     fn create_score_data(&self) -> crate::scoring_data::ScoreData {
@@ -2339,7 +2342,7 @@ impl PlyPlayingScene {
             return;
         }
         self.run_reported = true;
-        if !crate::progress::xp::counts_as_play(self.active_secs) {
+        if !crate::progress::xp::counts_as_play(self.activity.active_secs()) {
             return;
         }
         let key = match (&self.lesson, &self.song.path) {
@@ -2354,22 +2357,22 @@ impl PlyPlayingScene {
             &key,
             timed,
             self.speed_multiplier,
-            self.active_secs,
+            self.activity.active_secs(),
             score.total_notes,
             hit,
             score.max_streak,
             self.run_devices(ctx),
         );
-        ctx.progress_event(ev);
+        if let Some(ev) = crate::progress::events::report_if_played(ev, self.presses.len()) {
+            ctx.progress_event(ev);
+        }
     }
 }
 
 impl PlyScene for PlyPlayingScene {
     fn update(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent> {
-        if !self.paused {
-            // A long stall (window drag, debugger) is not play time.
-            self.active_secs += delta.as_secs_f32().min(0.5);
-        }
+        // A long stall (window drag, debugger) is not play time.
+        self.activity.tick(delta.as_secs_f32().min(0.5), self.paused);
         let event = self.update_inner(ctx, delta);
         if matches!(&event, Some(e) if !matches!(e, NeothesiaEvent::MidiInput { .. })) {
             self.report_early_exit(ctx);

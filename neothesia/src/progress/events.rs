@@ -119,6 +119,52 @@ pub fn section_improved(first_flagged_rate: f32, trend: &[f32]) -> bool {
     mean <= first_flagged_rate * 0.5
 }
 
+/// Seconds after a player note-on during which play still counts as active.
+pub const ACTIVE_WINDOW_SECS: f32 = 5.0;
+
+/// Real-time accounting of active play: a moment counts only if the player hit a key in the
+/// previous `ACTIVE_WINDOW_SECS` (wall clock, not song time). Allocation-free.
+#[derive(Debug, Clone)]
+pub struct ActivityTracker {
+    now: f32,
+    last_note_on: f32,
+    active: f32,
+}
+
+impl Default for ActivityTracker {
+    fn default() -> Self {
+        Self { now: 0.0, last_note_on: f32::NEG_INFINITY, active: 0.0 }
+    }
+}
+
+impl ActivityTracker {
+    /// Advance real time by `dt` seconds (callers clamp long stalls); paused time never counts.
+    pub fn tick(&mut self, dt: f32, paused: bool) {
+        self.now += dt;
+        if !paused && self.now - self.last_note_on <= ACTIVE_WINDOW_SECS {
+            self.active += dt;
+        }
+    }
+
+    pub fn note_on(&mut self) {
+        self.last_note_on = self.now;
+    }
+
+    pub fn active_secs(&self) -> f32 {
+        self.active
+    }
+}
+
+/// A run with no player key presses is not reported at all.
+pub fn report_if_played(ev: ProgressEvent, player_presses: usize) -> Option<ProgressEvent> {
+    (player_presses > 0).then_some(ev)
+}
+
+/// Today's practice counts only if at least one part was played to completion with a star.
+pub fn practice_earned(practice_run: bool, queue_empty: bool, any_part_passed: bool) -> bool {
+    practice_run && queue_empty && any_part_passed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,5 +227,61 @@ mod tests {
         assert!(section_improved(0.4, &[0.2, 0.2, 0.2])); // exactly half
         assert!(!section_improved(0.4, &[0.0, 0.0])); // too few runs
         assert!(!section_improved(0.0, &[0.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn idle_play_has_no_active_time() {
+        let mut a = ActivityTracker::default();
+        for _ in 0..6000 {
+            a.tick(0.1, false);
+        }
+        assert_eq!(a.active_secs(), 0.0);
+    }
+
+    #[test]
+    fn wait_mode_idle_has_no_active_time() {
+        // Song time frozen in wait mode, no key ever pressed: wall clock runs, nothing counts.
+        let mut a = ActivityTracker::default();
+        for _ in 0..1200 {
+            a.tick(0.05, false);
+        }
+        assert_eq!(a.active_secs(), 0.0);
+    }
+
+    #[test]
+    fn normal_play_counts_window_after_each_note() {
+        let mut a = ActivityTracker::default();
+        a.tick(1.0, false);
+        a.note_on();
+        for _ in 0..100 {
+            a.tick(0.1, false); // 10 s, only the first 5 s count
+        }
+        assert!((a.active_secs() - 5.0).abs() < 0.3, "{}", a.active_secs());
+        a.note_on();
+        a.tick(2.0, true); // paused never counts
+        assert!((a.active_secs() - 5.0).abs() < 0.3);
+        let mut b = ActivityTracker::default();
+        for i in 0..600 {
+            if i % 20 == 0 {
+                b.note_on();
+            }
+            b.tick(0.1, false);
+        }
+        assert!((b.active_secs() - 60.0).abs() < 0.2);
+    }
+
+    #[test]
+    fn zero_press_run_is_not_reported() {
+        let ev = partial_run_event("s.mid", true, 1.0, 600.0, 10, 0, 0, vec![]);
+        assert!(report_if_played(ev.clone(), 0).is_none());
+        assert!(report_if_played(ev, 3).is_some());
+    }
+
+    #[test]
+    fn skipped_or_failed_practice_earns_nothing() {
+        assert!(!practice_earned(true, true, false));
+        assert!(!practice_earned(true, false, true));
+        assert!(!practice_earned(false, true, true));
+        assert!(practice_earned(true, true, true));
     }
 }

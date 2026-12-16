@@ -83,6 +83,8 @@ pub struct MacroquadContext {
     pub run_rewards: Vec<crate::progress::engine::Reward>,
     /// Today's practice is being played through (set by its Start button).
     pub practice_run: bool,
+    /// At least one part of today's practice was played to completion with a star.
+    pub practice_passed: bool,
 
     /// Background song-folder scan started at launch
     pub library_scan: Option<crate::song_library::BackgroundScan>,
@@ -161,6 +163,7 @@ impl MacroquadContext {
             celebration: Default::default(),
             run_rewards: Vec::new(),
             practice_run: false,
+            practice_passed: false,
             library_scan: None,
 
             #[cfg(debug_assertions)]

@@ -13,6 +13,8 @@ use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const CHALLENGE_SEED: u64 = 0x5EED_1234;
+/// A stored `max_day` further ahead of the clock than this is a glitch, not a small step back.
+const MAX_BACKWARD_DAYS: i64 = 2;
 const CALENDAR_DAYS: i64 = 84;
 /// Notes that must be observed after a snapshot before a vanished weak tag counts as cleared.
 const CLEARED_AFTER_NOTES: u32 = 30;
@@ -117,10 +119,20 @@ impl Engine {
             days: store::load_days(&conn)?,
             daily: store::load_challenges(&conn, false)?,
             weekly: store::load_challenges(&conn, true)?.into_iter().next(),
-            max_day: store::get_state(&conn, "max_day")?.unwrap_or(today).max(today),
+            max_day: today,
             conn,
             offset: utc_offset_secs,
         };
+        let stored = store::get_state(&eng.conn, "max_day")?.unwrap_or(today);
+        if stored > today + MAX_BACKWARD_DAYS {
+            // A forward clock glitch got persisted: treat the present as a correction.
+            if eng.streak.last_evaluated_day.is_some_and(|l| l > today) {
+                eng.streak.last_evaluated_day = Some(today - 1);
+            }
+            eng.persist();
+        } else {
+            eng.max_day = stored.max(today);
+        }
         if store::get_state(&eng.conn, "backfilled")?.is_none() {
             eng.backfill(now_unix);
             store::set_state(&eng.conn, "backfilled", 1)?;
@@ -237,12 +249,13 @@ impl Engine {
         let day = self.eff_day(now);
         self.advance_streak(day, rw);
         let latest = self.daily.first().map(|c| c.day);
-        if challenges::should_regenerate(latest, day) {
+        // Challenges generated for a future day (glitch correction) are replaced too.
+        if challenges::should_regenerate(latest, day) || latest.is_some_and(|l| l > day) {
             self.daily = challenges::daily_set(day, &self.context(), CHALLENGE_SEED);
             db(store::replace_challenges(&self.conn, false, &self.daily));
         }
         let ws = challenges::week_start(day);
-        if self.weekly.as_ref().is_none_or(|w| ws > w.day) {
+        if self.weekly.as_ref().is_none_or(|w| ws != w.day) {
             let w = challenges::weekly(ws, &self.context(), CHALLENGE_SEED);
             db(store::replace_challenges(&self.conn, true, std::slice::from_ref(&w)));
             self.weekly = Some(w);
@@ -327,6 +340,12 @@ impl Engine {
     }
 
     fn apply_challenges(&mut self, ev: &ProgressEvent, day: i64, since: Option<u32>, now: i64, rw: &mut Vec<Reward>) {
+        // Run-based progress needs a real play (>= 30 s of active play).
+        if let ProgressEvent::RunFinished { active_secs, .. } = ev
+            && !xp::counts_as_play(*active_secs)
+        {
+            return;
+        }
         let totals = self.totals_for(day, since);
         let mut daily = std::mem::take(&mut self.daily);
         let mut weekly = self.weekly.take();
@@ -421,17 +440,19 @@ impl Engine {
                 let lines = xp::lesson_xp(*stars, *previous_best, *is_review);
                 self.award("lesson", &format!("{course_id}/{lesson_id}"), lines, day, now_unix, false, &mut rw);
                 let row = self.days.entry(day).or_default();
-                row.lessons += 1;
+                if *previous_best == 0 && *stars >= 1 {
+                    row.lessons += 1;
+                }
                 row.new_stars += stars.saturating_sub(*previous_best) as u32;
                 db(store::save_day(&self.conn, day, row));
-                if *stars >= 1 {
+                if *previous_best == 0 && *stars >= 1 {
                     self.stats.add("lessons_finished", 1);
                 }
-                if *stars >= 3 {
+                if *previous_best < 3 && *stars >= 3 {
                     self.stats.add("three_star_lessons", 1);
-                    if tags.iter().any(|t| t == "chord") {
-                        self.stats.raise("chord_three_star", 1);
-                    }
+                }
+                if *stars >= 3 && tags.iter().any(|t| t == "chord") {
+                    self.stats.raise("chord_three_star", 1);
                 }
                 if *is_review && *stars >= 1 {
                     self.stats.add("reviews", 1);
@@ -476,7 +497,9 @@ impl Engine {
         rw
     }
 
-    pub fn swap_challenge(&mut self, index: usize, now_unix: i64) -> bool {
+    /// Swap a daily challenge. Also returns what the day rollover earned (streak notes), which
+    /// the caller must show; rollover and swap are persisted.
+    pub fn swap_challenge(&mut self, index: usize, now_unix: i64) -> (bool, Vec<Reward>) {
         let mut rw = Vec::new();
         self.rollover(now_unix, &mut rw);
         let ctx = self.context();
@@ -484,7 +507,9 @@ impl Engine {
         if ok {
             db(store::replace_challenges(&self.conn, false, &self.daily));
         }
-        ok
+        self.unlock_loop(now_unix, &mut rw);
+        self.persist();
+        (ok, rw)
     }
 
     /// Persist the latest weak-tag set. `notes_since` is how many notes were observed since
@@ -794,5 +819,100 @@ mod tests {
             let rw = e.handle(run("a.mid", 60.0, 100), T0 + i);
             assert!(rw.iter().any(|r| matches!(r, Reward::Xp(l) if l.xp > 0)), "play {i}");
         }
+    }
+
+    fn lesson(prev: u8, stars: u8) -> ProgressEvent {
+        ProgressEvent::LessonFinished {
+            course_id: "c".into(),
+            lesson_id: "l".into(),
+            stars,
+            previous_best: prev,
+            is_review: false,
+            tags: vec![],
+            unit_completed: false,
+            course_completed: false,
+        }
+    }
+
+    #[test]
+    fn lesson_replays_count_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = open(&dir, T0);
+        e.handle(lesson(0, 2), T0);
+        for _ in 0..5 {
+            e.handle(lesson(2, 2), T0);
+        }
+        assert_eq!(e.stats.get("lessons_finished"), 1);
+        assert_eq!(e.stats.get("three_star_lessons"), 0);
+        e.handle(lesson(2, 3), T0);
+        e.handle(lesson(3, 3), T0);
+        e.handle(lesson(3, 3), T0);
+        assert_eq!(e.stats.get("lessons_finished"), 1);
+        assert_eq!(e.stats.get("three_star_lessons"), 1);
+        assert_eq!(e.days.get(&local_day(T0, 0)).unwrap().lessons, 1);
+    }
+
+    #[test]
+    fn tiny_run_does_not_progress_challenges() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = open(&dir, T0);
+        e.touch(T0);
+        let before = e.snapshot().daily;
+        e.handle(run("drill:x", 20.0, 100), T0);
+        assert_eq!(e.snapshot().daily, before);
+    }
+
+    #[test]
+    fn real_run_always_earns_xp() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = open(&dir, T0);
+        for i in 0..7 {
+            e.handle(run("a.mid", 35.0, 0), T0 + i);
+        }
+        let rw = e.handle(run("a.mid", 35.0, 0), T0 + 9);
+        assert!(rw.iter().any(|r| matches!(r, Reward::Xp(l) if l.xp > 0)));
+    }
+
+    #[test]
+    fn forward_clock_glitch_is_corrected_on_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut e = open(&dir, T0 + 400 * DAY);
+            e.handle(run("a.mid", 400.0, 100), T0 + 400 * DAY);
+        }
+        let mut e = open(&dir, T0);
+        e.touch(T0);
+        assert_eq!(e.max_day, local_day(T0, 0));
+        assert_eq!(e.snapshot().daily[0].day, local_day(T0, 0));
+        assert_eq!(e.snapshot().weekly.unwrap().day, challenges::week_start(local_day(T0, 0)));
+        // A small step back keeps the lock.
+        drop(e);
+        {
+            let mut e = open(&dir, T0 + DAY);
+            e.touch(T0 + DAY);
+        }
+        let e = open(&dir, T0);
+        assert_eq!(e.max_day, local_day(T0, 0) + 1);
+    }
+
+    #[test]
+    fn swap_persists_rollover_and_keeps_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let (snap, rewarded) = {
+            let mut e = open(&dir, T0);
+            e.handle(run("a.mid", 400.0, 100), T0);
+            let day2 = T0 + 3 * DAY;
+            let (ok, rw) = e.swap_challenge(0, day2);
+            assert!(ok);
+            (e.snapshot(), rw)
+        };
+        // The rollover's streak note is handed back, not discarded.
+        assert!(!rewarded.is_empty());
+        let e = open(&dir, T0 + 3 * DAY);
+        let after = e.snapshot();
+        assert_eq!(after.daily, snap.daily);
+        assert!(after.daily.iter().any(|c| c.swapped));
+        assert_eq!(after.streak, snap.streak);
+        assert_eq!(after.total_xp, snap.total_xp);
     }
 }

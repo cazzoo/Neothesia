@@ -239,8 +239,17 @@ pub fn apply(ch: &mut Challenge, ev: &ProgressEvent, totals: &DayTotals) -> bool
         (ChallengeKind::WeekStars, _) => Some(totals.week_stars),
         (
             ChallengeKind::AccuracyAtFull,
-            ProgressEvent::RunFinished { timed: true, at_full_speed: true, accuracy, .. },
-        ) => Some((accuracy * 100.0 + 1e-3).floor().max(0.0) as u32),
+            ProgressEvent::RunFinished {
+                timed: true, at_full_speed: true, accuracy, song_key, notes_played, ..
+            },
+        ) => {
+            // Plain songs only, and long enough to mean something (lessons and drills are tiny).
+            if crate::coach::recorder::is_song_key(song_key) && *notes_played >= 50 {
+                Some((accuracy * 100.0 + 1e-3).floor().max(0.0) as u32)
+            } else {
+                None
+            }
+        }
         (ChallengeKind::NoteStreak, ProgressEvent::RunFinished { max_streak, .. }) => Some(*max_streak),
         (ChallengeKind::RevisitSong, ProgressEvent::RunFinished { .. }) => {
             Some(totals.days_since_last_play.is_some_and(|d| d >= 7) as u32)
@@ -297,6 +306,30 @@ mod tests {
 
     fn one(kind: ChallengeKind, level: u32) -> Challenge {
         make(kind, level, 50, 10, false, "x".into())
+    }
+
+    #[test]
+    fn accuracy_at_full_needs_a_real_song() {
+        let mk = |key: &str, notes: u32| ProgressEvent::RunFinished {
+            song_key: key.into(),
+            timed: true,
+            speed: 1.0,
+            active_secs: 60.0,
+            notes_played: notes,
+            notes_hit: notes,
+            accuracy: 1.0,
+            max_streak: notes,
+            perfect: true,
+            at_full_speed: true,
+            devices: vec![],
+        };
+        let t = DayTotals::default();
+        for (key, notes) in [("drill:x", 100), ("lesson:a/b", 100), ("s.mid", 10)] {
+            let mut c = one(ChallengeKind::AccuracyAtFull, 1);
+            assert!(!apply(&mut c, &mk(key, notes), &t) && c.progress == 0, "{key} {notes}");
+        }
+        let mut c = one(ChallengeKind::AccuracyAtFull, 1);
+        assert!(apply(&mut c, &mk("s.mid", 60), &t));
     }
 
     #[test]

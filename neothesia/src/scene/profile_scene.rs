@@ -231,9 +231,12 @@ impl PlyScene for ProfileScene {
 
         if let Some(i) = swap
             && let Some(engine) = ctx.progress.as_mut()
-            && engine.swap_challenge(i, now)
         {
-            self.snap = Some(engine.snapshot());
+            let (ok, rewards) = engine.swap_challenge(i, now);
+            if ok {
+                self.snap = Some(engine.snapshot());
+            }
+            ctx.take_rewards(rewards);
         }
     }
 }

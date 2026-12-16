@@ -233,6 +233,7 @@ impl LessonScene {
                 .is_some_and(|u| u.lessons.iter().all(|l| passed(&l.id)));
         let course_completed = newly && s.course.lessons().all(|l| passed(&l.id));
         if stars >= 1 {
+            ctx.practice_passed = true;
             ctx.progress_event(crate::progress::events::ProgressEvent::LessonFinished {
                 course_id,
                 lesson_id,
@@ -248,10 +249,14 @@ impl LessonScene {
         Phase::Result { stars, accuracy }
     }
 
-    /// Today's practice ends with its last part, finished or skipped.
+    /// Today's practice ends with its last part, but only pays if a part was actually passed.
     fn finish_practice_if_last(ctx: &mut MacroquadContext) {
+        let earned = crate::progress::events::practice_earned(ctx.practice_run, ctx.practice_queue.is_empty(), ctx.practice_passed);
         if ctx.practice_run && ctx.practice_queue.is_empty() {
             ctx.practice_run = false;
+            ctx.practice_passed = false;
+        }
+        if earned {
             ctx.progress_event(crate::progress::events::ProgressEvent::TodayPracticeFinished);
         }
     }

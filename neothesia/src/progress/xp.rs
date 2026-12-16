@@ -47,11 +47,15 @@ pub fn run_xp(run: &RunXpInput, plays_today_before: u32, first_run_today: bool) 
     };
     let mode = if run.timed { 1.0 } else { 0.5 };
     let mut out = Vec::new();
-    let time = (run.active_secs.max(0.0) / 10.0 * mode * factor).floor() as u32;
+    let mut time = (run.active_secs.max(0.0) / 10.0 * mode * factor).round() as u32;
+    let notes = (run.notes_hit as f32 / 20.0 * factor).round() as u32;
+    // A real play (it had hits, since it was reported) never earns nothing.
+    if counts_as_play(run.active_secs) && time + notes == 0 {
+        time = 1;
+    }
     if time > 0 {
         out.push(line("Play time", time));
     }
-    let notes = ((run.notes_hit / 20) as f32 * factor).floor() as u32;
     if notes > 0 {
         out.push(line("Notes hit", notes));
     }
@@ -147,6 +151,14 @@ mod tests {
         assert_eq!(grind_factor(3), 0.5);
         // 7th play of a 240 s run: exactly 25 %.
         assert_eq!(total(&run_xp(&input("song", true, 240.0, 0), 6, false)), 6);
+    }
+
+    #[test]
+    fn short_real_plays_earn_something() {
+        // 7th play of a 35 s timed run, and Learn mode at 60 s on the 7th play.
+        assert!(total(&run_xp(&input("song", true, 35.0, 0), 6, false)) > 0);
+        assert!(total(&run_xp(&input("song", false, 60.0, 0), 6, false)) > 0);
+        assert!(total(&run_xp(&input("song", false, 30.0, 3), 20, false)) > 0);
     }
 
     #[test]
