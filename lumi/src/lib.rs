@@ -6,3 +6,8 @@ pub mod codec;
 pub mod factory;
 
 pub use codec::*;
+pub mod session;
+#[cfg(test)]
+mod sim;
+
+pub use session::{LumiSession, SessionState, SessionStats};
