@@ -21,7 +21,6 @@ mod render;
 mod scoring;
 mod achievements;
 mod challenges;
-mod learning;
 mod course;
 mod effects;
 mod settings;

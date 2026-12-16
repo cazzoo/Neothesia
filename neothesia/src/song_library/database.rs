@@ -53,7 +53,7 @@ pub trait SongRepository: Send + Sync {
     }
 }
 
-const CURRENT_SCHEMA_VERSION: i32 = 3;
+const CURRENT_SCHEMA_VERSION: i32 = 4;
 
 struct DatabaseConnection {
     conn: Connection,
@@ -132,6 +132,9 @@ impl DatabaseConnection {
         }
         if from_version < 3 {
             self.migrate_to_v3()?;
+        }
+        if from_version < 4 {
+            self.migrate_to_v4()?;
         }
 
         Ok(())
@@ -241,6 +244,33 @@ impl DatabaseConnection {
         Ok(())
     }
 
+    /// Course lesson progress replaces the unused learning-path tables.
+    fn migrate_to_v4(&mut self) -> Result<()> {
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS lesson_progress (
+                course_id TEXT NOT NULL,
+                lesson_id TEXT NOT NULL,
+                best_stars INTEGER NOT NULL DEFAULT 0,
+                best_accuracy REAL NOT NULL DEFAULT 0.0,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                skipped INTEGER NOT NULL DEFAULT 0,
+                last_day INTEGER NOT NULL DEFAULT 0,
+                review_step INTEGER NOT NULL DEFAULT 0,
+                due_day INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (course_id, lesson_id)
+            )",
+            [],
+        )?;
+
+        self.conn.execute("DROP TABLE IF EXISTS learning_progress", [])?;
+        self.conn.execute("DROP TABLE IF EXISTS skill_metrics", [])?;
+
+        self.conn
+            .execute("UPDATE schema_version SET version = 4", [])?;
+
+        Ok(())
+    }
+
     fn create_schema(&mut self) -> Result<()> {
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS songs (
@@ -318,24 +348,17 @@ impl DatabaseConnection {
         )?;
 
         self.conn.execute(
-            "CREATE TABLE IF NOT EXISTS learning_progress (
-                path_id TEXT NOT NULL,
-                stage_id TEXT NOT NULL,
-                completed INTEGER DEFAULT 0,
-                completed_at INTEGER,
-                PRIMARY KEY (path_id, stage_id)
-            )",
-            [],
-        )?;
-
-        self.conn.execute(
-            "CREATE TABLE IF NOT EXISTS skill_metrics (
-                date INTEGER PRIMARY KEY,
-                avg_accuracy REAL DEFAULT 0.0,
-                avg_streak INTEGER DEFAULT 0,
-                max_streak INTEGER DEFAULT 0,
-                songs_played INTEGER DEFAULT 0,
-                total_play_time INTEGER DEFAULT 0
+            "CREATE TABLE IF NOT EXISTS lesson_progress (
+                course_id TEXT NOT NULL,
+                lesson_id TEXT NOT NULL,
+                best_stars INTEGER NOT NULL DEFAULT 0,
+                best_accuracy REAL NOT NULL DEFAULT 0.0,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                skipped INTEGER NOT NULL DEFAULT 0,
+                last_day INTEGER NOT NULL DEFAULT 0,
+                review_step INTEGER NOT NULL DEFAULT 0,
+                due_day INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (course_id, lesson_id)
             )",
             [],
         )?;
@@ -416,6 +439,11 @@ impl SqliteSongRepository {
 
     fn get_connection(&self) -> Result<Connection> {
         Connection::open(&self.db_path).map_err(Into::into)
+    }
+
+    /// Connection for sibling modules (course progress).
+    pub(crate) fn connection(&self) -> Result<Connection> {
+        self.get_connection()
     }
 
     fn build_where_clause(filter: &FilterState) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
