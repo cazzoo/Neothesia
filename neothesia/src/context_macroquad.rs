@@ -74,6 +74,16 @@ pub struct MacroquadContext {
     /// Lessons still to run in Today's practice: (course id, lesson id).
     pub practice_queue: Vec<(String, String)>,
 
+    /// Progression engine (XP, streak, challenges, achievements); `None` if its storage
+    /// could not be opened.
+    pub progress: Option<crate::progress::engine::Engine>,
+    pub progress_toasts: crate::progress::toasts::ToastQueue,
+    pub celebration: crate::progress::toasts::CelebrationGate,
+    /// Rewards earned since the score screen last took them.
+    pub run_rewards: Vec<crate::progress::engine::Reward>,
+    /// Today's practice is being played through (set by its Start button).
+    pub practice_run: bool,
+
     /// Background song-folder scan started at launch
     pub library_scan: Option<crate::song_library::BackgroundScan>,
 
@@ -146,10 +156,26 @@ impl MacroquadContext {
             session: crate::common::SessionConfig::default(),
             lesson: None,
             practice_queue: Vec::new(),
+            progress: None,
+            progress_toasts: Default::default(),
+            celebration: Default::default(),
+            run_rewards: Vec::new(),
+            practice_run: false,
             library_scan: None,
 
             #[cfg(debug_assertions)]
             fps_ticker: MacroquadFpsTicker::new(),
+        };
+
+        let (now, offset) = crate::progress::clock_now();
+        ctx.progress = match ctx.song_library_db.connection() {
+            Ok(c) => crate::progress::engine::Engine::open(c, now, offset)
+                .map_err(|e| log::warn!("Progression disabled: {e}"))
+                .ok(),
+            Err(e) => {
+                log::warn!("Progression disabled: {e}");
+                None
+            }
         };
 
         ctx.library_scan = Some(crate::song_library::BackgroundScan::start(
@@ -158,6 +184,38 @@ impl MacroquadContext {
         ));
 
         ctx
+    }
+
+    /// Feed a game event to the progression engine; toasts and the celebration are queued,
+    /// and the rewards are kept for the score screen. Never affects play.
+    pub fn progress_event(&mut self, ev: crate::progress::events::ProgressEvent) {
+        let (now, _) = crate::progress::clock_now();
+        let rewards = match self.progress.as_mut() {
+            Some(engine) => engine.handle(ev, now),
+            None => return,
+        };
+        self.take_rewards(rewards);
+    }
+
+    /// Day rollover check; call on scene changes.
+    pub fn progress_touch(&mut self) {
+        let (now, _) = crate::progress::clock_now();
+        let rewards = match self.progress.as_mut() {
+            Some(engine) => engine.touch(now),
+            None => return,
+        };
+        self.take_rewards(rewards);
+    }
+
+    pub fn take_rewards(&mut self, rewards: Vec<crate::progress::engine::Reward>) {
+        if rewards.is_empty() {
+            return;
+        }
+        self.progress_toasts.push_all(&rewards);
+        if crate::progress::toasts::wants_celebration(&rewards) {
+            self.celebration.request();
+        }
+        self.run_rewards.extend(rewards);
     }
 
     pub fn resize(&mut self) {

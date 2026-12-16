@@ -318,6 +318,10 @@ impl PlySettingsScene {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 ctx.toast.show(format!("Imported {name}"));
+                ctx.progress_event(crate::progress::events::ProgressEvent::Used {
+                    feature: crate::progress::events::Feature::ImportedBank,
+                    secs: 0.0,
+                });
                 self.piano_sound_page.mark_needs_refresh();
                 self.import_rx = None;
             }

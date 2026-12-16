@@ -30,6 +30,8 @@ struct MacroquadNeothesia {
     exit_requested: bool,
     /// Drops microphone notes the game itself is sounding.
     mic_guard: crate::mic_filter::MicGuard,
+    /// A song scene is the current scene (celebrations wait while this is true).
+    song_playing: bool,
 }
 
 /// The app quits when a scene asked for it or the window was closed.
@@ -52,6 +54,7 @@ impl MacroquadNeothesia {
             event_queue: Vec::new(),
             exit_requested: false,
             mic_guard: Default::default(),
+            song_playing: false,
         }
     }
 
@@ -144,6 +147,9 @@ impl MacroquadNeothesia {
                 }
             }
         }
+        if self.context.celebration.poll(self.song_playing) {
+            self.context.lumi.celebrate(std::time::Instant::now());
+        }
         self.pump_lumi();
         self.context
             .midi_input
@@ -157,8 +163,12 @@ impl MacroquadNeothesia {
     
     /// Run the LUMI driver once and send what it produced.
     fn pump_lumi(&mut self) {
-        let view = self.context.lumi_view.take().unwrap_or_default();
-        let out = self.context.lumi.update(std::time::Instant::now(), &view);
+        let now = std::time::Instant::now();
+        let view = match self.context.lumi_view.take() {
+            Some(view) => view,
+            None => self.context.lumi.celebration_view(now).unwrap_or_default(),
+        };
+        let out = self.context.lumi.update(now, &view);
         for (id, bytes) in out {
             if let Err(e) = self.context.midi_input.send(&id, &bytes) {
                 log::debug!("[LUMI] send to {id} failed: {e}");
@@ -188,6 +198,7 @@ impl MacroquadNeothesia {
         if matches!(event, NeothesiaEvent::MidiInput { .. }) {
             return;
         }
+        self.song_playing = starts_song;
         let now = std::time::Instant::now();
         if starts_song {
             let devices = self.context.midi_input.devices();
@@ -201,8 +212,13 @@ impl MacroquadNeothesia {
 
     fn handle_event(&mut self, event: NeothesiaEvent) {
         self.sync_lumi_lifecycle(&event);
+        if !matches!(event, NeothesiaEvent::MidiInput { .. }) {
+            // Day rollover: streak evaluation and new daily challenges.
+            self.context.progress_touch();
+        }
         match event {
             NeothesiaEvent::StartSession { song, config } => {
+                self.context.run_rewards.clear();
                 log::info!("🎯 EVENT: StartSession '{}'", song.file.name);
                 self.context.resume_playback_time = None;
                 self.context.session = config;
@@ -258,6 +274,10 @@ impl MacroquadNeothesia {
                     None => self.event_queue.push(NeothesiaEvent::ShowCourses),
                 }
             }
+            NeothesiaEvent::ShowProfile => {
+                let scene = crate::scene::ProfileScene::new(&mut self.context);
+                self.current_scene = Box::new(scene) as Box<dyn PlyScene>;
+            }
             NeothesiaEvent::ShowMicCalibration => {
                 self.current_scene =
                     Box::new(crate::scene::MicCalibrationScene::new(&self.context)) as Box<dyn PlyScene>;
@@ -304,7 +324,12 @@ impl MacroquadNeothesia {
                 {
                     log::warn!("Failed to save score for song {id}: {e}");
                 }
-                self.current_scene = Box::new(PlyScoreScene::new(song, score_data)) as Box<dyn PlyScene>;
+                let mut scene = PlyScoreScene::new(song, score_data);
+                scene.set_progress(
+                    std::mem::take(&mut self.context.run_rewards),
+                    self.context.progress.as_ref().map(|e| e.snapshot()),
+                );
+                self.current_scene = Box::new(scene) as Box<dyn PlyScene>;
             }
             NeothesiaEvent::MidiInput { channel, message } => {
                 self.current_scene.handle_midi_event(channel, &message);
@@ -321,6 +346,10 @@ impl MacroquadNeothesia {
 
         self.current_scene.render(&mut self.context);
         self.context.toast.render();
+        let now = get_time();
+        if let Some(toast) = self.context.progress_toasts.update(now).cloned() {
+            crate::progress::toasts::draw(&toast, now);
+        }
 
         set_default_camera();
         crate::virtual_resolution::clear_letterbox();

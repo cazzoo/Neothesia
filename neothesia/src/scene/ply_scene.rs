@@ -74,6 +74,9 @@ pub trait PlyScene {
 pub struct PlyMenuScene {
     song: Option<Song>,
     input_manager: FocusList,
+    /// Level, XP into the level, level cost, streak days; read from the engine once.
+    progress: Option<(u32, u32, u32, u32)>,
+    progress_loaded: bool,
 }
 
 impl PlyMenuScene {
@@ -87,6 +90,7 @@ impl PlyMenuScene {
                 ("menu_play".to_string(), "Play Song".to_string()),
                 ("menu_practice".to_string(), "Today's practice".to_string()),
                 ("menu_courses".to_string(), "Courses".to_string()),
+                ("menu_profile".to_string(), "Profile".to_string()),
                 ("menu_freeplay".to_string(), "Free Play".to_string()),
                 ("menu_library".to_string(), "Song Library".to_string()),
                 ("menu_settings".to_string(), "Settings".to_string()),
@@ -96,6 +100,7 @@ impl PlyMenuScene {
             vec![
                 ("menu_practice".to_string(), "Today's practice".to_string()),
                 ("menu_courses".to_string(), "Courses".to_string()),
+                ("menu_profile".to_string(), "Profile".to_string()),
                 ("menu_freeplay".to_string(), "Free Play".to_string()),
                 ("menu_library".to_string(), "Song Library".to_string()),
                 ("menu_settings".to_string(), "Settings".to_string()),
@@ -127,6 +132,8 @@ impl PlyMenuScene {
         Self {
             song,
             input_manager,
+            progress: None,
+            progress_loaded: false,
         }
     }
 }
@@ -164,6 +171,9 @@ impl PlyMenuScene {
                 "menu_courses" => {
                     return Some(NeothesiaEvent::ShowCourses);
                 }
+                "menu_profile" => {
+                    return Some(NeothesiaEvent::ShowProfile);
+                }
                 "menu_freeplay" => {
                     ctx.resume_playback_time = None;
                     return Some(NeothesiaEvent::FreePlay(self.song.take()));
@@ -191,6 +201,14 @@ impl PlyScene for PlyMenuScene {
 
         // Update unified input manager
         self.input_manager.update(delta.as_secs_f64());
+
+        if !self.progress_loaded {
+            self.progress_loaded = true;
+            self.progress = ctx.progress.as_ref().map(|e| {
+                let s = e.snapshot();
+                (s.level, s.xp_into_level, s.level_cost, s.streak.current)
+            });
+        }
 
         // Handle keyboard input - set keyboard priority when navigating
         if is_key_pressed(KeyCode::Escape) {
@@ -255,6 +273,7 @@ impl PlyScene for PlyMenuScene {
                         "menu_play",
                         "menu_practice",
                         "menu_courses",
+                        "menu_profile",
                         "menu_freeplay",
                         "menu_library",
                         "menu_settings",
@@ -264,6 +283,7 @@ impl PlyScene for PlyMenuScene {
                     vec![
                         "menu_practice",
                         "menu_courses",
+                        "menu_profile",
                         "menu_freeplay",
                         "menu_library",
                         "menu_settings",
@@ -338,9 +358,9 @@ impl PlyScene for PlyMenuScene {
         // Build menu options dynamically based on whether song is loaded
         let has_song = self.song.is_some();
         let options: Vec<&str> = if has_song {
-            vec!["Play Song", "Today's practice", "Courses", "Free Play", "Song Library", "Settings", "Exit"]
+            vec!["Play Song", "Today's practice", "Courses", "Profile", "Free Play", "Song Library", "Settings", "Exit"]
         } else {
-            vec!["Today's practice", "Courses", "Free Play", "Song Library", "Settings", "Exit"]
+            vec!["Today's practice", "Courses", "Profile", "Free Play", "Song Library", "Settings", "Exit"]
         };
 
         // Get input priority for focus indicator color
@@ -373,6 +393,37 @@ impl PlyScene for PlyMenuScene {
                 24.0,
                 color,
             );
+        }
+
+        // Level bar and streak
+        if let Some((level, into, cost, streak)) = self.progress {
+            let w = 260.0;
+            let x = 40.0;
+            let bar_y = 60.0;
+            draw_rectangle(x, bar_y, w, 10.0, Color::from_rgba(37, 37, 44, 255));
+            draw_rectangle(
+                x,
+                bar_y,
+                w * (into as f32 / cost.max(1) as f32).clamp(0.0, 1.0),
+                10.0,
+                Color::from_rgba(219, 144, 255, 255),
+            );
+            crate::scene::ply_fonts::draw_body(
+                &format!("Level {level}  \u{00b7}  {} XP to level {}", cost - into, level + 1),
+                x,
+                bar_y - 10.0,
+                16.0,
+                Color::from_rgba(200, 200, 210, 255),
+            );
+            if streak > 0 {
+                crate::scene::ply_fonts::draw_body(
+                    &format!("Streak {streak} {}", if streak == 1 { "day" } else { "days" }),
+                    x,
+                    bar_y + 32.0,
+                    16.0,
+                    Color::from_rgba(255, 160, 80, 255),
+                );
+            }
         }
 
         // Draw instructions with body font
@@ -464,6 +515,10 @@ pub struct PlyPlayingScene {
     /// Set when the player seeks, loops, changes speed or toggles wait mode mid-run: the
     /// recorded run is then saved untimed and ignored by the analysis.
     run_disturbed: bool,
+    /// Real seconds spent playing (not paused), for progression.
+    active_secs: f32,
+    /// The run was already reported to progression (it played to its end).
+    run_reported: bool,
 }
 
 /// Lesson rung state: which hand is scored and the presses recorded so far.
@@ -532,6 +587,8 @@ impl PlyPlayingScene {
             lesson: None,
             presses: Vec::new(),
             run_disturbed: false,
+            active_secs: 0.0,
+            run_reported: false,
         }
     }
 
@@ -990,7 +1047,7 @@ impl PlyPlayingScene {
         }
     }
 
-    fn save_run(&self, ctx: &MacroquadContext) {
+    fn save_run(&mut self, ctx: &mut MacroquadContext) {
         let key = match (&self.lesson, &self.song.path) {
             (Some(l), _) => l.play.song_key.clone(),
             (None, Some(path)) => path.to_string_lossy().into_owned(),
@@ -1016,6 +1073,9 @@ impl PlyPlayingScene {
         if let Err(e) = ctx.song_library_db.save_run(&run) {
             log::warn!("Could not save run: {e}");
         }
+        self.run_reported = true;
+        let ev = crate::progress::events::run_event_from_record(&run, self.active_secs, self.run_devices(ctx));
+        ctx.progress_event(ev);
     }
 
     fn create_score_data(&self) -> crate::scoring_data::ScoreData {
@@ -1998,8 +2058,8 @@ impl PlyPlayingScene {
     }
 }
 
-impl PlyScene for PlyPlayingScene {
-    fn update(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent> {
+impl PlyPlayingScene {
+    fn update_inner(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent> {
         use midi_file::midly::{num::u7, MidiMessage};
 
         let dt = delta.as_secs_f32();
@@ -2255,6 +2315,68 @@ impl PlyScene for PlyPlayingScene {
         None
     }
 
+    /// Devices that took part in the run, for the "used" achievements.
+    fn run_devices(&self, ctx: &MacroquadContext) -> Vec<crate::progress::events::Feature> {
+        use crate::progress::events::Feature;
+        let mut v = Vec::new();
+        if ctx.lumi.lights_available() {
+            v.push(Feature::Lumi);
+        }
+        let mic = ctx
+            .midi_input
+            .devices()
+            .iter()
+            .any(|(info, settings, present)| info.id.0 == devices::MIC_ID && settings.enabled && *present);
+        if mic && !self.presses.is_empty() {
+            v.push(Feature::Microphone);
+        }
+        v
+    }
+
+    /// A run left before its end: report what was played if it was at least 30 s.
+    fn report_early_exit(&mut self, ctx: &mut MacroquadContext) {
+        if self.run_reported {
+            return;
+        }
+        self.run_reported = true;
+        if !crate::progress::xp::counts_as_play(self.active_secs) {
+            return;
+        }
+        let key = match (&self.lesson, &self.song.path) {
+            (Some(l), _) => l.play.song_key.clone(),
+            (None, Some(path)) => path.to_string_lossy().into_owned(),
+            (None, None) => return,
+        };
+        let score = self.live_score.to_score_data();
+        let hit = score.total_notes.saturating_sub(score.miss_count);
+        let timed = crate::coach::recorder::run_timed(self.wait_mode, self.run_disturbed);
+        let ev = crate::progress::events::partial_run_event(
+            &key,
+            timed,
+            self.speed_multiplier,
+            self.active_secs,
+            score.total_notes,
+            hit,
+            score.max_streak,
+            self.run_devices(ctx),
+        );
+        ctx.progress_event(ev);
+    }
+}
+
+impl PlyScene for PlyPlayingScene {
+    fn update(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent> {
+        if !self.paused {
+            // A long stall (window drag, debugger) is not play time.
+            self.active_secs += delta.as_secs_f32().min(0.5);
+        }
+        let event = self.update_inner(ctx, delta);
+        if matches!(&event, Some(e) if !matches!(e, NeothesiaEvent::MidiInput { .. })) {
+            self.report_early_exit(ctx);
+        }
+        event
+    }
+
     fn handle_midi_event(&mut self, channel: u8, message: &midi_file::midly::MidiMessage) {
         self.handle_midi_event_at(channel, message, 0.0);
     }
@@ -2339,6 +2461,8 @@ pub struct PlyFreeplayScene {
     sidebar_dec_hover: bool,
     sidebar_inc_hover: bool,
     sidebar_btn_y: f32,
+    /// Seconds spent in Freeplay, reported to progression on leaving.
+    active_secs: f32,
 }
 
 impl PlyFreeplayScene {
@@ -2382,6 +2506,7 @@ impl PlyFreeplayScene {
                 h
             },
             pending_nav_event: None,
+            active_secs: 0.0,
             sidebar_prev_hover: false,
             sidebar_next_hover: false,
             sidebar_dec_hover: false,
@@ -2634,8 +2759,8 @@ impl PlyFreeplayScene {
         self.sidebar_btn_y = cy;
     }
 }
-impl PlyScene for PlyFreeplayScene {
-    fn update(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent> {
+impl PlyFreeplayScene {
+    fn update_inner(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent> {
         use midi_file::midly::MidiMessage;
 
         self.preset_cache.poll();
@@ -2756,6 +2881,23 @@ impl PlyScene for PlyFreeplayScene {
             _ => {}
         }
     }
+}
+
+impl PlyScene for PlyFreeplayScene {
+    fn update(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent> {
+        self.active_secs += delta.as_secs_f32().min(0.5);
+        let event = self.update_inner(ctx, delta);
+        if matches!(&event, Some(e) if !matches!(e, NeothesiaEvent::MidiInput { .. }))
+            && self.active_secs >= 1.0
+        {
+            let secs = std::mem::take(&mut self.active_secs);
+            ctx.progress_event(crate::progress::events::ProgressEvent::Used {
+                feature: crate::progress::events::Feature::Freeplay,
+                secs,
+            });
+        }
+        event
+    }
 
     fn render(&mut self, _ctx: &mut MacroquadContext) {
         clear_background(Color::new(0.055, 0.055, 0.075, 1.0));
@@ -2823,15 +2965,53 @@ pub struct PlyScoreScene {
     panel: Option<crate::scene::coach_panel::CoachPanel>,
     panel_loaded: bool,
     pending: Option<NeothesiaEvent>,
+    /// XP earned by the run (label, xp) and the progression notes worth a line (challenges,
+    /// level-ups, achievements).
+    xp_lines: Vec<(String, u32)>,
+    progress_notes: Vec<String>,
+    /// Level, XP into the level, level cost.
+    level_bar: Option<(u32, u32, u32)>,
 }
 
 impl PlyScoreScene {
     pub fn new(song: Song, score_data: crate::scoring_data::ScoreData) -> Self {
-        Self { song, score_data, panel: None, panel_loaded: false, pending: None }
+        Self {
+            song,
+            score_data,
+            panel: None,
+            panel_loaded: false,
+            pending: None,
+            xp_lines: Vec::new(),
+            progress_notes: Vec::new(),
+            level_bar: None,
+        }
+    }
+
+    /// Show what progression awarded for the run that just ended.
+    pub fn set_progress(
+        &mut self,
+        rewards: Vec<crate::progress::engine::Reward>,
+        snapshot: Option<crate::progress::engine::ProfileSnapshot>,
+    ) {
+        use crate::progress::engine::Reward;
+        for r in &rewards {
+            match r {
+                Reward::Xp(line) => match self.xp_lines.iter_mut().find(|(l, _)| *l == line.label) {
+                    Some((_, xp)) => *xp += line.xp,
+                    None => self.xp_lines.push((line.label.clone(), line.xp)),
+                },
+                other => {
+                    if let Some(text) = crate::progress::toasts::toast_text(other) {
+                        self.progress_notes.push(text);
+                    }
+                }
+            }
+        }
+        self.level_bar = snapshot.map(|s| (s.level, s.xp_into_level, s.level_cost));
     }
 
     /// Build the coach panel from the recorded runs (once).
-    fn load_coach_panel(&mut self, ctx: &MacroquadContext) {
+    fn load_coach_panel(&mut self, ctx: &mut MacroquadContext) {
         self.panel_loaded = true;
         let Some(path) = self.song.path.clone() else {
             return;
@@ -2840,7 +3020,47 @@ impl PlyScoreScene {
         let key = path.to_string_lossy().into_owned();
         let courses = crate::scene::courses::load_all_courses();
         let advice = crate::coach::advice::song_advice(&ctx.song_library_db, &key, &bars, &courses);
+        self.report_analysis(ctx, &key, &bars, &advice);
         self.panel = crate::scene::coach_panel::CoachPanel::new(&advice, &courses);
+    }
+
+    /// Tell progression what the analysis found: the weak techniques (for "no longer weak"),
+    /// the flagged passages, and any flagged passage that has since improved.
+    fn report_analysis(
+        &self,
+        ctx: &mut MacroquadContext,
+        key: &str,
+        bars: &crate::coach::bars::BarMap,
+        advice: &crate::coach::advice::Advice,
+    ) {
+        let now = crate::progress::clock_now().0;
+        let Some(engine) = ctx.progress.as_mut() else {
+            return;
+        };
+        let tags: Vec<String> = advice.techniques.iter().map(|t| t.tag.tag.to_string()).collect();
+        let rewards = engine.record_weak_tags(&tags, self.score_data.total_notes as u32, now);
+        for s in &advice.sections {
+            engine.flag_section(key, (s.first_bar, s.last_bar), s.error_rate);
+        }
+        let flagged = engine.flagged_sections(key);
+        let mut improved = Vec::new();
+        if !flagged.is_empty() {
+            let runs = ctx.song_library_db.recent_runs(key, 20).unwrap_or_default();
+            for (section, first_rate) in flagged {
+                let trend = crate::coach::analysis::section_trend(&runs, bars, section);
+                if crate::progress::events::section_improved(first_rate, &trend) {
+                    engine.clear_flag(key, section);
+                    improved.push(section);
+                }
+            }
+        }
+        ctx.take_rewards(rewards);
+        for section in improved {
+            ctx.progress_event(crate::progress::events::ProgressEvent::SectionImproved {
+                song_key: key.to_string(),
+                section,
+            });
+        }
     }
 
     pub fn from_live_score(song: Song, live_score: &crate::scoring::LiveScoreTracker) -> Self {
@@ -2851,6 +3071,9 @@ impl PlyScoreScene {
             panel: None,
             panel_loaded: false,
             pending: None,
+            xp_lines: Vec::new(),
+            progress_notes: Vec::new(),
+            level_bar: None,
             score_data: crate::scoring_data::ScoreData {
                 total_notes: result.total_notes as usize,
                 correct_notes: (result.total_notes - result.miss_count) as usize,
@@ -3158,6 +3381,37 @@ impl PlyScene for PlyScoreScene {
             20.0,
             secondary,
         );
+
+        // XP earned this run
+        if !self.xp_lines.is_empty() || !self.progress_notes.is_empty() {
+            let xp_y = vs_card_y + vs_card_h + card_gap;
+            let xp_h = (screen_h - xp_y - 20.0).max(60.0);
+            Self::draw_glass_card(left_x, xp_y, left_col_w, xp_h, &surface_high);
+            let total: u32 = self.xp_lines.iter().map(|(_, xp)| xp).sum();
+            self.draw_body("XP EARNED", left_x + 20.0, xp_y + 22.0, 10.0, on_surface_var);
+            self.draw_headline(&format!("+{total} XP"), left_x + left_col_w - 130.0, xp_y + 26.0, 20.0, primary);
+            let mut ly = xp_y + 46.0;
+            for (label, xp) in self.xp_lines.iter().take(4) {
+                self.draw_body(&format!("{label}  +{xp}"), left_x + 20.0, ly, 12.0, on_surface);
+                ly += 16.0;
+            }
+            for note in self.progress_notes.iter().take(3) {
+                self.draw_body(note, left_x + 20.0, ly, 12.0, secondary);
+                ly += 16.0;
+            }
+            if let Some((level, into, cost)) = self.level_bar {
+                let bar_y = (xp_y + xp_h - 22.0).max(ly);
+                draw_rectangle(left_x + 20.0, bar_y, left_col_w - 40.0, 6.0, Color::from_rgba(37, 37, 44, 255));
+                draw_rectangle(
+                    left_x + 20.0,
+                    bar_y,
+                    (left_col_w - 40.0) * (into as f32 / cost.max(1) as f32).clamp(0.0, 1.0),
+                    6.0,
+                    primary,
+                );
+                self.draw_body(&format!("Level {level}"), left_x + 20.0, bar_y - 6.0, 10.0, on_surface_var);
+            }
+        }
 
         // === CENTER COLUMN: Accuracy Breakdown + Stats ===
         let center_col_w = content_w * 0.40;

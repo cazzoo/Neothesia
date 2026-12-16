@@ -158,6 +158,7 @@ pub enum NeothesiaEvent {
         accuracy: f32,
     },
     ShowMicCalibration,
+    ShowProfile,
     ResumeFromSettings,
     ShowSongLibrary(Option<crate::Song>),
     ShowSongSelected {

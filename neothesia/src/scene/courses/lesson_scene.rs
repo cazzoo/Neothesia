@@ -207,6 +207,7 @@ impl LessonScene {
         let course_id = s.course.id.clone();
         let lesson_id = s.lesson_id.clone();
         let is_review = s.is_review && !s.review_penalized;
+        let tags = s.lesson().map(|l| l.tags.clone()).unwrap_or_default();
         let repo = &ctx.song_library_db;
         let mut p = repo
             .lesson_progress(&course_id)
@@ -214,11 +215,45 @@ impl LessonScene {
             .into_iter()
             .find(|p| p.lesson_id == lesson_id)
             .unwrap_or_else(|| LessonProgress::new(&course_id, &lesson_id));
+        let previous_best = p.best_stars;
         p.record_run(stars, accuracy, today(), is_review);
         if let Err(e) = repo.save_lesson_progress(&p) {
             log::warn!("Could not save lesson progress: {e}");
         }
+        // Unit / course completion: the lesson just passed for the first time and every
+        // lesson of the unit / course is now passed.
+        let after = repo.lesson_progress(&course_id).unwrap_or_default();
+        let passed = |id: &str| after.iter().any(|q| q.lesson_id == id && q.passed());
+        let newly = previous_best == 0 && stars >= 1;
+        let unit_completed = newly
+            && s.course
+                .units
+                .iter()
+                .find(|u| u.lessons.iter().any(|l| l.id == lesson_id))
+                .is_some_and(|u| u.lessons.iter().all(|l| passed(&l.id)));
+        let course_completed = newly && s.course.lessons().all(|l| passed(&l.id));
+        if stars >= 1 {
+            ctx.progress_event(crate::progress::events::ProgressEvent::LessonFinished {
+                course_id,
+                lesson_id,
+                stars,
+                previous_best,
+                is_review,
+                tags,
+                unit_completed,
+                course_completed,
+            });
+        }
+        Self::finish_practice_if_last(ctx);
         Phase::Result { stars, accuracy }
+    }
+
+    /// Today's practice ends with its last part, finished or skipped.
+    fn finish_practice_if_last(ctx: &mut MacroquadContext) {
+        if ctx.practice_run && ctx.practice_queue.is_empty() {
+            ctx.practice_run = false;
+            ctx.progress_event(crate::progress::events::ProgressEvent::TodayPracticeFinished);
+        }
     }
 
     /// Event that plays the current rung.
@@ -300,6 +335,7 @@ impl LessonScene {
     }
 
     fn skip(ctx: &mut MacroquadContext) -> NeothesiaEvent {
+        Self::finish_practice_if_last(ctx);
         if let Some(s) = ctx.lesson.as_ref().filter(|s| s.drill.is_none()) {
             let repo = &ctx.song_library_db;
             let mut p = repo

@@ -273,6 +273,7 @@ impl Engine {
 
     // ---- awarding ----
 
+    #[allow(clippy::too_many_arguments)]
     fn award(&mut self, kind: &str, key: &str, lines: Vec<XpLine>, day: i64, now: i64, force: bool, rw: &mut Vec<Reward>) {
         let sum: u32 = lines.iter().map(|l| l.xp).sum();
         if sum > 0 || force {
@@ -515,6 +516,39 @@ impl Engine {
         rw
     }
 
+    // ---- flagged sections (for the improved-passage rule) ----
+
+    /// Remember the error rate a section was first flagged at (kept if already flagged).
+    pub fn flag_section(&mut self, song_key: &str, section: (u32, u32), error_rate: f32) {
+        let key = format!("flag:{song_key}#{}-{}", section.0, section.1);
+        if db(store::get_state(&self.conn, &key)).flatten().is_none() {
+            db(store::set_state(&self.conn, &key, (error_rate * 1000.0).round() as i64));
+        }
+    }
+
+    /// Sections of a song that were flagged and not yet reported improved, with the rate
+    /// they were first flagged at.
+    pub fn flagged_sections(&self, song_key: &str) -> Vec<((u32, u32), f32)> {
+        let prefix = format!("flag:{song_key}#");
+        let Some(mut stmt) = db(self.conn.prepare("SELECT key, value FROM progress_state WHERE key LIKE 'flag:%'")) else {
+            return Vec::new();
+        };
+        let rows = db(stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))))
+            .map(|rows| rows.flatten().collect::<Vec<_>>())
+            .unwrap_or_default();
+        rows.into_iter()
+            .filter_map(|(k, v)| {
+                let (a, b) = k.strip_prefix(&prefix)?.split_once('-')?;
+                Some(((a.parse().ok()?, b.parse().ok()?), v as f32 / 1000.0))
+            })
+            .collect()
+    }
+
+    pub fn clear_flag(&mut self, song_key: &str, section: (u32, u32)) {
+        let key = format!("flag:{song_key}#{}-{}", section.0, section.1);
+        db(self.conn.execute("DELETE FROM progress_state WHERE key = ?1", [key]));
+    }
+
     // ---- read side ----
 
     pub fn snapshot(&self) -> ProfileSnapshot {
@@ -715,6 +749,19 @@ mod tests {
         assert!(e.record_weak_tags(&[], 10, T0 + 1).is_empty());
         let rw = e.record_weak_tags(&[], 25, T0 + 2);
         assert!(rw.iter().any(|r| matches!(r, Reward::Achievement(a) if a.id == "tag_cleared")));
+    }
+
+    #[test]
+    fn flagged_sections_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = open(&dir, T0);
+        e.flag_section("a#b.mid", (3, 5), 0.4);
+        e.flag_section("a#b.mid", (3, 5), 0.1); // first rate is kept
+        e.flag_section("other.mid", (1, 2), 0.3);
+        assert_eq!(e.flagged_sections("a#b.mid"), vec![((3, 5), 0.4)]);
+        e.clear_flag("a#b.mid", (3, 5));
+        assert!(e.flagged_sections("a#b.mid").is_empty());
+        assert_eq!(e.flagged_sections("other.mid").len(), 1);
     }
 
     #[test]

@@ -146,6 +146,8 @@ pub struct LumiDriver {
     notice_given: bool,
     /// endAPIMode of a replaced session, sent by the next update.
     flushed: Vec<(DeviceId, Vec<u8>)>,
+    /// Start of a running celebration light show (between songs only).
+    celebration: Option<Instant>,
 }
 
 impl Default for LumiDriver {
@@ -180,6 +182,7 @@ impl LumiDriver {
             notice: None,
             notice_given: false,
             flushed: Vec::new(),
+            celebration: None,
         }
     }
 
@@ -292,6 +295,7 @@ impl LumiDriver {
     }
 
     pub fn begin_song(&mut self, now: Instant) {
+        self.celebration = None;
         self.song_active = true;
         self.start_time = Some(now);
         self.notice_given = false;
@@ -307,6 +311,7 @@ impl LumiDriver {
     }
 
     pub fn end_song(&mut self, now: Instant) {
+        self.celebration = None;
         self.song_active = false;
         self.start_time = None;
         self.pending_dir = None;
@@ -319,6 +324,35 @@ impl LumiDriver {
         if let Some(s) = &mut self.session {
             s.end(now);
         }
+    }
+
+    /// Start a short rainbow sweep (level-up, achievement). Only between songs and only when
+    /// a LUMI is connected; false otherwise. The main loop feeds it through `celebration_view`.
+    pub fn celebrate(&mut self, now: Instant) -> bool {
+        if self.song_active || self.celebration.is_some() || self.lumis.is_empty() {
+            return false;
+        }
+        self.begin_song(now);
+        self.celebration = Some(now);
+        true
+    }
+
+    /// The view to light while a celebration runs; `None` when there is none (it ends itself).
+    pub fn celebration_view(&mut self, now: Instant) -> Option<SongView> {
+        let start = self.celebration?;
+        let t = now.saturating_duration_since(start).as_secs_f32();
+        if t >= CELEBRATION_SECS {
+            self.end_song(now);
+            return None;
+        }
+        let (lo, hi) = self.range().unwrap_or((48, 71));
+        Some(SongView {
+            now: t,
+            lead: 0.0,
+            notes: celebration_notes(lo, hi),
+            waiting: Vec::new(),
+            flashes: Vec::new(),
+        })
     }
 
     /// Low and high MIDI note of the LUMI's 24 keys, once the LUMI is lighting.
@@ -505,6 +539,40 @@ impl LumiDriver {
     }
 }
 
+/// Length of the celebration light show.
+pub const CELEBRATION_SECS: f32 = 1.5;
+
+/// Hue 0..1 to a fully saturated RGB colour.
+fn rainbow(h: f32) -> [u8; 3] {
+    let h = h.rem_euclid(1.0) * 6.0;
+    let x = 1.0 - (h % 2.0 - 1.0).abs();
+    let (r, g, b) = match h as u32 {
+        0 => (1.0, x, 0.0),
+        1 => (x, 1.0, 0.0),
+        2 => (0.0, 1.0, x),
+        3 => (0.0, x, 1.0),
+        4 => (x, 0.0, 1.0),
+        _ => (1.0, 0.0, x),
+    };
+    [(r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8]
+}
+
+/// A rainbow sweeping up the keys `lo..=hi`: each key lights for 0.3 s, 0.04 s after the last.
+pub fn celebration_notes(lo: u8, hi: u8) -> Vec<UpcomingNote> {
+    let count = (hi.saturating_sub(lo) as usize + 1).min(24);
+    (0..count)
+        .map(|i| {
+            let start = i as f32 * 0.04;
+            UpcomingNote {
+                note: lo + i as u8,
+                start,
+                end: start + 0.3,
+                colour: rainbow(i as f32 / count as f32),
+            }
+        })
+        .collect()
+}
+
 /// Playback speed as used to turn song seconds into real seconds (never 0).
 pub fn clamp_speed(speed: f32) -> f32 {
     speed.max(0.05)
@@ -537,6 +605,15 @@ fn effective_octave(forced: Option<i8>, session: Option<&LumiSession>) -> i8 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn celebration_is_short_rainbow() {
+        let notes = celebration_notes(48, 71);
+        assert_eq!(notes.len(), 24);
+        assert!(notes.iter().all(|n| n.end <= CELEBRATION_SECS));
+        assert_eq!(notes[0].start, 0.0);
+        assert_ne!(notes[0].colour, notes[12].colour);
+        assert!(CELEBRATION_SECS <= 1.5);
+    }
     use super::*;
     use devices::Capabilities;
     use lumi::sim::{Rx, SimDevice};

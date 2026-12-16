@@ -52,6 +52,7 @@ pub struct CoursesScene {
 impl CoursesScene {
     pub fn new(ctx: &mut MacroquadContext) -> Self {
         ctx.lesson = None;
+        ctx.practice_run = false;
         ctx.practice_queue.clear();
         let courses = load_all_courses();
         let progress = load_progress(ctx, &courses);
@@ -272,6 +273,7 @@ pub struct PracticeScene {
 impl PracticeScene {
     pub fn new(ctx: &mut MacroquadContext) -> Self {
         ctx.lesson = None;
+        ctx.practice_run = false;
         ctx.practice_queue.clear();
         let courses = load_all_courses();
         let progress: Vec<LessonProgress> =
@@ -334,6 +336,7 @@ impl PlyScene for PracticeScene {
                 .skip(1)
                 .map(|i| (i.course_id.clone(), i.lesson_id.clone()))
                 .collect();
+            ctx.practice_run = true;
             let first = &self.items[0];
             self.pending = Some(NeothesiaEvent::StartLesson {
                 course_id: first.course_id.clone(),
