@@ -85,6 +85,8 @@ impl PlyMenuScene {
         let menu_options = if song.is_some() {
             vec![
                 ("menu_play".to_string(), "Play Song".to_string()),
+                ("menu_practice".to_string(), "Today's practice".to_string()),
+                ("menu_courses".to_string(), "Courses".to_string()),
                 ("menu_freeplay".to_string(), "Free Play".to_string()),
                 ("menu_library".to_string(), "Song Library".to_string()),
                 ("menu_settings".to_string(), "Settings".to_string()),
@@ -92,6 +94,8 @@ impl PlyMenuScene {
             ]
         } else {
             vec![
+                ("menu_practice".to_string(), "Today's practice".to_string()),
+                ("menu_courses".to_string(), "Courses".to_string()),
                 ("menu_freeplay".to_string(), "Free Play".to_string()),
                 ("menu_library".to_string(), "Song Library".to_string()),
                 ("menu_settings".to_string(), "Settings".to_string()),
@@ -153,6 +157,12 @@ impl PlyMenuScene {
                             });
                         }
                     }
+                }
+                "menu_practice" => {
+                    return Some(NeothesiaEvent::StartPractice);
+                }
+                "menu_courses" => {
+                    return Some(NeothesiaEvent::ShowCourses);
                 }
                 "menu_freeplay" => {
                     ctx.resume_playback_time = None;
@@ -243,6 +253,8 @@ impl PlyScene for PlyMenuScene {
                 let option_ids: Vec<&str> = if has_song {
                     vec![
                         "menu_play",
+                        "menu_practice",
+                        "menu_courses",
                         "menu_freeplay",
                         "menu_library",
                         "menu_settings",
@@ -250,6 +262,8 @@ impl PlyScene for PlyMenuScene {
                     ]
                 } else {
                     vec![
+                        "menu_practice",
+                        "menu_courses",
                         "menu_freeplay",
                         "menu_library",
                         "menu_settings",
@@ -324,9 +338,9 @@ impl PlyScene for PlyMenuScene {
         // Build menu options dynamically based on whether song is loaded
         let has_song = self.song.is_some();
         let options: Vec<&str> = if has_song {
-            vec!["Play Song", "Free Play", "Song Library", "Settings", "Exit"]
+            vec!["Play Song", "Today's practice", "Courses", "Free Play", "Song Library", "Settings", "Exit"]
         } else {
-            vec!["Free Play", "Song Library", "Settings", "Exit"]
+            vec!["Today's practice", "Courses", "Free Play", "Song Library", "Settings", "Exit"]
         };
 
         // Get input priority for focus indicator color
@@ -442,6 +456,16 @@ pub struct PlyPlayingScene {
     lumi_flashes: Vec<(u8, bool, f32)>,
     lumi_excuse_range: Option<(u8, u8)>,
     lumi_overlay: (Option<(u8, u8)>, Option<i8>, Option<i8>),
+
+    /// Set when this scene plays one rung of a lesson; `None` for ordinary song play.
+    lesson: Option<LessonRun>,
+}
+
+/// Lesson rung state: which hand is scored and the presses recorded so far.
+struct LessonRun {
+    play: crate::scene::courses::LessonPlay,
+    /// (pitch, song time in seconds) of every key press.
+    hits: Vec<(u8, f32)>,
 }
 
 impl PlyPlayingScene {
@@ -500,7 +524,37 @@ impl PlyPlayingScene {
             lumi_flashes: Vec::new(),
             lumi_excuse_range: None,
             lumi_overlay: (None, None, None),
+            lesson: None,
         }
+    }
+
+    /// Play one rung of a lesson: only the active hand's track is scored and waited for;
+    /// the other track is played by the game and drawn dimmed.
+    pub fn new_lesson(song: Song, play: crate::scene::courses::LessonPlay) -> Self {
+        let session = crate::common::SessionConfig::default();
+        let mut scene = Self::new(song, &session);
+        scene.speed_multiplier = play.speed;
+        scene.wait_mode = play.learn_mode;
+        scene.song.config.wait_mode = play.learn_mode;
+        let scored: u32 = scene
+            .song
+            .file
+            .tracks
+            .iter()
+            .flat_map(|t| t.notes.iter())
+            .filter(|n| play.is_scored(n))
+            .count() as u32;
+        scene.live_score = LiveScoreTracker::new().with_total_notes(scored);
+        scene.lesson = Some(LessonRun { play, hits: Vec::new() });
+        scene
+    }
+
+    /// Active waterfall notes of the hand the player is not playing (the game plays these).
+    fn auto_hand_active_notes(&self, lesson: &LessonRun) -> Vec<(u8, u8)> {
+        self.waterfall
+            .as_ref()
+            .map(|w| w.get_active_notes_where(|n| !lesson.play.is_scored(n)))
+            .unwrap_or_default()
     }
 
     /// Song time on the LUMI driver's clock: real seconds at the current speed.
@@ -566,6 +620,16 @@ impl PlyPlayingScene {
             &ctx.config,
             &layout,
         );
+        if let Some(lesson) = &self.lesson {
+            let dimmed: Vec<usize> = tracks
+                .iter()
+                .map(|t| t.track_id)
+                .filter(|id| {
+                    !crate::scene::courses::scored_track(&lesson.play, *id)
+                })
+                .collect();
+            waterfall.set_dimmed_tracks(Some(dimmed));
+        }
         self.waterfall = Some(waterfall);
     }
 
@@ -831,6 +895,10 @@ impl PlyPlayingScene {
             if midi_note.note != pressed_note {
                 continue;
             }
+            // In a lesson only the active hand's notes can be hit.
+            if self.lesson.as_ref().is_some_and(|l| !l.play.is_scored(midi_note)) {
+                continue;
+            }
 
             let note_start = midi_note.start;
             let note_start_secs = note_start.as_secs_f32();
@@ -851,6 +919,12 @@ impl PlyPlayingScene {
 
     fn process_note_hit(&mut self, pressed_note: u8, time_offset_secs: f64) {
         self.waiting_for_notes.remove(&pressed_note);
+        if self.lesson.is_some() {
+            let t = self.playback_time + (time_offset_secs * self.speed_multiplier() as f64) as f32;
+            if let Some(l) = &mut self.lesson {
+                l.hits.push((pressed_note, t));
+            }
+        }
 
         // Key lights flash for 150 ms of real time: green for a hit, red for a key that
         // matches no song note.
@@ -1870,6 +1944,9 @@ impl PlyScene for PlyPlayingScene {
 
         // ── Keyboard shortcuts ──
         if is_key_pressed(KeyCode::Escape) {
+            if self.lesson.is_some() {
+                return Some(NeothesiaEvent::ShowCourses);
+            }
             self.paused = true;
             ctx.resume_playback_time = Some(self.playback_time);
             let entry = song_entry_from_song(&self.song);
@@ -1893,6 +1970,9 @@ impl PlyScene for PlyPlayingScene {
         // ── Close button click handling ──
         if mouse_just_pressed {
             if let Some(event) = self.handle_close_button_click(mouse_x, mouse_y) {
+                if self.lesson.is_some() {
+                    return Some(NeothesiaEvent::ShowCourses);
+                }
                 self.paused = true;
                 ctx.resume_playback_time = Some(self.playback_time);
                 return Some(event);
@@ -1904,6 +1984,9 @@ impl PlyScene for PlyPlayingScene {
             if let Some(event) =
                 self.handle_song_info_click(mouse_x, mouse_y, mouse_just_pressed, ctx)
             {
+                if self.lesson.is_some() && !matches!(event, NeothesiaEvent::MidiInput { .. }) {
+                    return Some(NeothesiaEvent::ShowCourses);
+                }
                 return Some(event);
             }
         }
@@ -1925,7 +2008,11 @@ impl PlyScene for PlyPlayingScene {
             // Wait mode: don't advance if we're waiting for notes
             let blocked_by_wait = if self.wait_mode {
                 if let Some(waterfall) = &self.waterfall {
-                    let active = waterfall.get_active_notes();
+                    let active = match &self.lesson {
+                        // Only the active hand's notes hold the song back in a lesson.
+                        Some(l) => waterfall.get_active_notes_where(|n| l.play.is_scored(n)),
+                        None => waterfall.get_active_notes(),
+                    };
                     for (note, _) in &active {
                         if !self.waiting_for_notes.contains(note) && !excused_range(*note) {
                             self.waiting_for_notes.insert(*note);
@@ -1954,12 +2041,17 @@ impl PlyScene for PlyPlayingScene {
         }
 
 
+        let lesson_auto_notes = self.lesson.as_ref().map(|l| self.auto_hand_active_notes(l));
         if let Some(waterfall) = &mut self.waterfall {
             waterfall.update(self.playback_time);
 
             // Waterfall audio and learn mode
             if !self.paused && !self.is_seeking {
-                let active_notes = waterfall.get_active_notes();
+                // In a lesson the game plays only the hand the player is not playing.
+                let active_notes = match lesson_auto_notes {
+                    Some(auto) => auto,
+                    None => waterfall.get_active_notes(),
+                };
                 let mut current_notes = std::collections::HashSet::new();
 
                 // Trigger NoteOn for new active notes
@@ -2063,6 +2155,23 @@ impl PlyScene for PlyPlayingScene {
         self.feed_lumi(ctx);
 
         if !self.paused && !self.looper_active && self.playback_time >= self.song_length {
+            if let Some(lesson) = &self.lesson {
+                let all: Vec<midi_file::MidiNote> = self
+                    .song
+                    .file
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.notes.iter().cloned())
+                    .collect();
+                let expected = crate::scene::courses::scored_notes(
+                    &all,
+                    lesson.play.active,
+                    lesson.play.rh_track,
+                    lesson.play.lh_track,
+                );
+                let accuracy = crate::scene::courses::rung_accuracy(&expected, &lesson.hits);
+                return Some(NeothesiaEvent::LessonRungDone { accuracy });
+            }
             return Some(NeothesiaEvent::ShowScore {
                 song: self.song.clone(),
                 score_data: self.create_score_data(),
@@ -2127,6 +2236,15 @@ impl PlyScene for PlyPlayingScene {
         self.render_song_info(mx, my, mouse_down);
         self.render_vertical_timeline(mx, my, mouse_down);
         self.render_close_button(mx, my, mouse_down);
+        if let Some(lesson) = &self.lesson {
+            crate::scene::ply_fonts::draw_body_centered(
+                &lesson.play.label,
+                vw() / 2.0,
+                24.0,
+                18.0,
+                Color::from_rgba(248, 245, 253, 255),
+            );
+        }
     }
 }
 

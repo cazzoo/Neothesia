@@ -136,6 +136,22 @@ pub enum NeothesiaEvent {
     FreePlay(Option<crate::Song>),
     MainMenu(Option<crate::Song>),
     ShowSettings,
+    ShowCourses,
+    StartLesson {
+        course_id: String,
+        lesson_id: String,
+    },
+    /// Show Today's practice (the part list).
+    StartPractice,
+    /// Play one rung of the current lesson.
+    StartLessonRung {
+        song: crate::Song,
+        play: crate::scene::courses::LessonPlay,
+    },
+    /// A lesson rung ended; accuracy is the active hand's hit fraction.
+    LessonRungDone {
+        accuracy: f32,
+    },
     ShowMicCalibration,
     ResumeFromSettings,
     ShowSongLibrary(Option<crate::Song>),

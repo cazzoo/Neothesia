@@ -183,6 +183,7 @@ impl MacroquadNeothesia {
             NeothesiaEvent::StartSession { .. }
                 | NeothesiaEvent::ResumePlay(..)
                 | NeothesiaEvent::ResumeFromSettings
+                | NeothesiaEvent::StartLessonRung { .. }
         );
         if matches!(event, NeothesiaEvent::MidiInput { .. }) {
             return;
@@ -226,6 +227,30 @@ impl MacroquadNeothesia {
                 let mut scene = PlySettingsScene::new();
                 scene.initialize(&mut self.context);
                 self.current_scene = Box::new(scene) as Box<dyn PlyScene>;
+            }
+            NeothesiaEvent::ShowCourses => {
+                let scene = crate::scene::courses::CoursesScene::new(&mut self.context);
+                self.current_scene = Box::new(scene) as Box<dyn PlyScene>;
+            }
+            NeothesiaEvent::StartPractice => {
+                let scene = crate::scene::courses::PracticeScene::new(&mut self.context);
+                self.current_scene = Box::new(scene) as Box<dyn PlyScene>;
+            }
+            NeothesiaEvent::StartLesson { course_id, lesson_id } => {
+                match crate::scene::courses::LessonScene::begin(&mut self.context, &course_id, &lesson_id) {
+                    Some(scene) => self.current_scene = Box::new(scene) as Box<dyn PlyScene>,
+                    None => self.event_queue.push(NeothesiaEvent::ShowCourses),
+                }
+            }
+            NeothesiaEvent::StartLessonRung { song, play } => {
+                self.context.resume_playback_time = None;
+                self.current_scene = Box::new(PlyPlayingScene::new_lesson(song, play)) as Box<dyn PlyScene>;
+            }
+            NeothesiaEvent::LessonRungDone { accuracy } => {
+                match crate::scene::courses::LessonScene::after_rung(&mut self.context, accuracy) {
+                    Some(scene) => self.current_scene = Box::new(scene) as Box<dyn PlyScene>,
+                    None => self.event_queue.push(NeothesiaEvent::ShowCourses),
+                }
             }
             NeothesiaEvent::ShowMicCalibration => {
                 self.current_scene =

@@ -124,6 +124,8 @@ pub struct PlyWaterfallRenderer {
     layout: Option<KeyboardLayout>,
     current_time: f32,
     initialized: bool,
+    /// Lessons: tracks drawn dimmed instead of the default channel-based dimming.
+    dimmed_tracks: Option<Vec<usize>>,
 }
 
 impl PlyWaterfallRenderer {
@@ -134,7 +136,12 @@ impl PlyWaterfallRenderer {
             layout: None,
             current_time: 0.0,
             initialized: false,
+            dimmed_tracks: None,
         }
+    }
+
+    pub fn set_dimmed_tracks(&mut self, tracks: Option<Vec<usize>>) {
+        self.dimmed_tracks = tracks;
     }
 
     pub fn initialize(
@@ -205,6 +212,11 @@ impl PlyWaterfallRenderer {
 
     /// Get notes that should be playing right now (current_time is between start and end)
     pub fn get_active_notes(&self) -> Vec<(u8, u8)> {
+        self.get_active_notes_where(|_| true)
+    }
+
+    /// Like `get_active_notes`, limited to notes accepted by `keep`.
+    pub fn get_active_notes_where(&self, keep: impl Fn(&MidiNote) -> bool) -> Vec<(u8, u8)> {
         if !self.initialized {
             return Vec::new();
         }
@@ -212,6 +224,7 @@ impl PlyWaterfallRenderer {
         self.notes
             .inner()
             .iter()
+            .filter(|note| keep(note))
             .filter(|note| {
                 let start = note.start.as_secs_f32();
                 let end = start + note.duration.as_secs_f32();
@@ -314,7 +327,10 @@ impl PlyWaterfallRenderer {
                     continue;
                 }
 
-                let is_right_hand = note.channel == 0;
+                let is_right_hand = match &self.dimmed_tracks {
+                    Some(dimmed) => !dimmed.contains(&note.track_id),
+                    None => note.channel == 0,
+                };
                 let brightness = if is_right_hand { 1.0 } else { 0.5 };
                 let alpha: u8 = if is_right_hand { 255 } else { 180 };
 

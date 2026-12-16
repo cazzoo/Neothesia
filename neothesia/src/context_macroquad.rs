@@ -68,6 +68,12 @@ pub struct MacroquadContext {
     /// Mode chosen for the current play session (used for retry/resume)
     pub session: crate::common::SessionConfig,
 
+    /// Lesson being played (ladder state), if any.
+    pub lesson: Option<crate::scene::courses::LessonSession>,
+
+    /// Lessons still to run in Today's practice: (course id, lesson id).
+    pub practice_queue: Vec<(String, String)>,
+
     /// Background song-folder scan started at launch
     pub library_scan: Option<crate::song_library::BackgroundScan>,
 
@@ -138,6 +144,8 @@ impl MacroquadContext {
             resume_song: None,
             toast: ToastManager::new(),
             session: crate::common::SessionConfig::default(),
+            lesson: None,
+            practice_queue: Vec::new(),
             library_scan: None,
 
             #[cfg(debug_assertions)]

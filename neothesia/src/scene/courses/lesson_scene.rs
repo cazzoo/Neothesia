@@ -1,0 +1,331 @@
+//! The lesson flow around the playing scene: instruction card, between-rung and offer
+//! cards, and the result screen. The ladder state lives in `MacroquadContext::lesson`.
+
+use super::{
+    LessonPlay, LessonSession, chord_warning, hand_name, is_mic_only, lesson_tracks,
+    load_all_courses, today, ui,
+};
+use crate::context_macroquad::MacroquadContext;
+use crate::course::{
+    Hands, Ladder, LessonProgress, Offer, RungOutcome, is_unlocked, lesson_notes, lesson_song,
+    lesson_stars,
+};
+use crate::scene::ply_scene::PlyScene;
+use crate::virtual_resolution::vmouse;
+use crate::NeothesiaEvent;
+use macroquad::prelude::*;
+use neothesia_core::design::colors;
+use std::time::Duration;
+
+enum Phase {
+    Instruction,
+    /// Card text, shown before the next rung.
+    Between(String),
+    Offers(Vec<Offer>, String),
+    Result { stars: u8, accuracy: f32 },
+}
+
+pub struct LessonScene {
+    phase: Phase,
+    mic_only: bool,
+    pending: Option<NeothesiaEvent>,
+}
+
+fn offer_label(o: Offer) -> &'static str {
+    match o {
+        Offer::SlowDown => "Slow down (-10 %)",
+        Offer::OneHand => "One hand at a time",
+        Offer::LearnMode => "Learn mode",
+        Offer::KeepTrying => "Keep trying",
+    }
+}
+
+fn next_rung_text(s: &LessonSession) -> String {
+    match s.ladder.current() {
+        Some(r) => format!(
+            "Next: {} \u{00b7} {:.0} % speed{}",
+            hand_name(r.hand),
+            r.speed * 100.0,
+            if r.learn_mode { " \u{00b7} Learn mode" } else { "" }
+        ),
+        None => String::new(),
+    }
+}
+
+impl LessonScene {
+    /// Start a lesson: build its ladder in the context and show the instruction card.
+    /// `None` when the lesson cannot be found or rendered (the user sees a toast).
+    pub fn begin(ctx: &mut MacroquadContext, course_id: &str, lesson_id: &str) -> Option<Self> {
+        let courses = load_all_courses();
+        let Some(course) = courses.into_iter().find(|c| c.id == course_id) else {
+            ctx.toast.show("Course not found".to_string());
+            return None;
+        };
+        let Some(lesson) = course.lesson(lesson_id) else {
+            ctx.toast.show("Lesson not found".to_string());
+            return None;
+        };
+        let ladder = Ladder::new(lesson.hands, lesson.goal);
+        let progress = ctx.song_library_db.lesson_progress(course_id).unwrap_or_default();
+        let is_review = progress
+            .iter()
+            .any(|p| p.lesson_id == lesson_id && p.is_due(today()));
+        ctx.lesson = Some(LessonSession {
+            course,
+            lesson_id: lesson_id.to_string(),
+            ladder,
+            is_review,
+            passed_rungs: 0,
+            last_accuracy: 0.0,
+        });
+        Some(Self {
+            phase: Phase::Instruction,
+            mic_only: is_mic_only(&ctx.midi_input.devices()),
+            pending: None,
+        })
+    }
+
+    /// Report a finished rung and decide which card comes next.
+    pub fn after_rung(ctx: &mut MacroquadContext, accuracy: f32) -> Option<Self> {
+        let mic_only = is_mic_only(&ctx.midi_input.devices());
+        let s = ctx.lesson.as_mut()?;
+        s.last_accuracy = accuracy;
+        let goal = s.lesson().map(|l| l.goal).unwrap_or(0.8);
+        let outcome = s.ladder.report(accuracy);
+        if outcome == RungOutcome::Passed {
+            s.passed_rungs += 1;
+        }
+        let phase = if s.ladder.current().is_none() {
+            Self::finish(ctx)
+        } else if outcome == RungOutcome::Passed {
+            Phase::Between(format!("{:.0} % \u{2014} nice. {}", accuracy * 100.0, next_rung_text(s)))
+        } else {
+            let offers = s.ladder.offers();
+            let head = format!(
+                "{:.0} % \u{2014} aim for {:.0} %. Let's go again.",
+                accuracy * 100.0,
+                goal * 100.0
+            );
+            if offers.is_empty() {
+                Phase::Between(head)
+            } else {
+                Phase::Offers(offers, "Want to change something?".to_string())
+            }
+        };
+        Some(Self { phase, mic_only, pending: None })
+    }
+
+    /// Save stars, accuracy and the review step; returns the result phase.
+    fn finish(ctx: &mut MacroquadContext) -> Phase {
+        let Some(s) = ctx.lesson.as_ref() else {
+            return Phase::Instruction;
+        };
+        let goal = s.lesson().map(|l| l.goal).unwrap_or(0.8);
+        let accuracy = s.ladder.final_accuracy().unwrap_or(s.last_accuracy);
+        let stars = lesson_stars(s.ladder.final_accuracy(), goal);
+        let course_id = s.course.id.clone();
+        let lesson_id = s.lesson_id.clone();
+        let is_review = s.is_review;
+        let repo = &ctx.song_library_db;
+        let mut p = repo
+            .lesson_progress(&course_id)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|p| p.lesson_id == lesson_id)
+            .unwrap_or_else(|| LessonProgress::new(&course_id, &lesson_id));
+        p.record_run(stars, accuracy, today(), is_review);
+        if let Err(e) = repo.save_lesson_progress(&p) {
+            log::warn!("Could not save lesson progress: {e}");
+        }
+        Phase::Result { stars, accuracy }
+    }
+
+    /// Event that plays the current rung.
+    fn start_rung(&self, ctx: &mut MacroquadContext) -> Option<NeothesiaEvent> {
+        let s = ctx.lesson.as_ref()?;
+        let lesson = s.lesson()?;
+        let rung = s.ladder.current()?;
+        let notes = match lesson_notes(lesson) {
+            Ok(n) => n,
+            Err(e) => {
+                log::error!("Lesson '{}' cannot be played: {e}", lesson.id);
+                ctx.toast.show("This lesson cannot be played".to_string());
+                return Some(NeothesiaEvent::ShowCourses);
+            }
+        };
+        let song = match lesson_song(&lesson.title, &notes, lesson.bpm, lesson.beats_per_bar) {
+            Ok(song) => song,
+            Err(e) => {
+                log::error!("Lesson '{}' cannot be rendered: {e}", lesson.id);
+                ctx.toast.show("This lesson cannot be played".to_string());
+                return Some(NeothesiaEvent::ShowCourses);
+            }
+        };
+        let (rh_track, lh_track) = lesson_tracks(&song);
+        let label = format!(
+            "Rung {}/{} \u{00b7} {:.0} % speed \u{00b7} {}{}",
+            s.passed_rungs + 1,
+            s.passed_rungs + s.ladder.remaining(),
+            rung.speed * 100.0,
+            hand_name(rung.hand),
+            if rung.learn_mode { " \u{00b7} Learn mode" } else { "" }
+        );
+        Some(NeothesiaEvent::StartLessonRung {
+            song,
+            play: LessonPlay {
+                active: rung.hand,
+                rh_track,
+                lh_track,
+                learn_mode: rung.learn_mode,
+                speed: rung.speed,
+                label,
+            },
+        })
+    }
+
+    /// Where "Next" leads: the practice queue, else the next unlocked lesson of the course.
+    fn next_target(ctx: &MacroquadContext) -> Option<(String, String)> {
+        if let Some(first) = ctx.practice_queue.first() {
+            return Some(first.clone());
+        }
+        let s = ctx.lesson.as_ref()?;
+        let mut lessons = s.course.lessons();
+        lessons.find(|l| l.id == s.lesson_id)?;
+        let next = lessons.next()?;
+        let progress = ctx.song_library_db.lesson_progress(&s.course.id).unwrap_or_default();
+        is_unlocked(&s.course, &progress, &next.id).then(|| (s.course.id.clone(), next.id.clone()))
+    }
+
+    /// Move on after Next or Skip.
+    fn go_next(ctx: &mut MacroquadContext) -> NeothesiaEvent {
+        match Self::next_target(ctx) {
+            Some((course_id, lesson_id)) => {
+                if !ctx.practice_queue.is_empty() {
+                    ctx.practice_queue.remove(0);
+                }
+                NeothesiaEvent::StartLesson { course_id, lesson_id }
+            }
+            None => NeothesiaEvent::ShowCourses,
+        }
+    }
+
+    fn skip(ctx: &mut MacroquadContext) -> NeothesiaEvent {
+        if let Some(s) = ctx.lesson.as_ref() {
+            let repo = &ctx.song_library_db;
+            let mut p = repo
+                .lesson_progress(&s.course.id)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|p| p.lesson_id == s.lesson_id)
+                .unwrap_or_else(|| LessonProgress::new(&s.course.id, &s.lesson_id));
+            p.skipped = true;
+            if let Err(e) = repo.save_lesson_progress(&p) {
+                log::warn!("Could not save skipped lesson: {e}");
+            }
+        }
+        Self::go_next(ctx)
+    }
+}
+
+impl PlyScene for LessonScene {
+    fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
+        if is_key_pressed(KeyCode::Escape) {
+            return Some(NeothesiaEvent::ShowCourses);
+        }
+        let _ = ctx;
+        self.pending.take()
+    }
+
+    fn render(&mut self, ctx: &mut MacroquadContext) {
+        clear_background(ui::rgb(colors::BACKGROUND));
+        let (mx, my) = vmouse();
+        let input = (mx, my, is_mouse_button_pressed(MouseButton::Left));
+        let left = 80.0;
+        let Some(s) = ctx.lesson.as_ref() else {
+            self.pending = Some(NeothesiaEvent::ShowCourses);
+            return;
+        };
+        let (title, instruction, warning) = match s.lesson() {
+            Some(l) => (
+                l.title.clone(),
+                l.instruction.clone(),
+                chord_warning(l, self.mic_only),
+            ),
+            None => (String::new(), String::new(), None),
+        };
+        ui::title(&title, left, 90.0);
+
+        match &self.phase {
+            Phase::Instruction => {
+                ui::body(&instruction, left, 150.0, 24.0);
+                let hands = s.lesson().map(|l| l.hands).unwrap_or(Hands::Right);
+                ui::body(&format!("{} \u{00b7} {}", hand_name(hands), next_rung_text(s)), left, 190.0, 16.0);
+                if let Some(w) = warning {
+                    crate::scene::ply_fonts::draw_body(w, left, 230.0, 18.0, ui::rgb(colors::ERROR));
+                }
+                let start_label = if warning.is_some() { "Play anyway" } else { "Start" };
+                if ui::button(start_label, left, 300.0, 220.0, 56.0, true, input) {
+                    self.pending = self.start_rung(ctx);
+                } else if ui::button("Skip", left + 240.0, 300.0, 140.0, 56.0, false, input) {
+                    self.pending = Some(Self::skip(ctx));
+                } else if ui::button("Back", left + 400.0, 300.0, 140.0, 56.0, false, input) {
+                    self.pending = Some(NeothesiaEvent::ShowCourses);
+                }
+            }
+            Phase::Between(text) => {
+                ui::body(text, left, 150.0, 24.0);
+                let label = format!("Rung {}/{}", s.passed_rungs + 1, s.passed_rungs + s.ladder.remaining());
+                ui::body(&label, left, 190.0, 16.0);
+                if ui::button("Go", left, 260.0, 200.0, 56.0, true, input) {
+                    self.pending = self.start_rung(ctx);
+                } else if ui::button("Back", left + 220.0, 260.0, 140.0, 56.0, false, input) {
+                    self.pending = Some(NeothesiaEvent::ShowCourses);
+                }
+            }
+            Phase::Offers(offers, text) => {
+                ui::body(text, left, 150.0, 24.0);
+                let mut chosen = None;
+                for (i, o) in offers.iter().enumerate() {
+                    let y = 200.0 + i as f32 * 68.0;
+                    if ui::button(offer_label(*o), left, y, 280.0, 52.0, *o == Offer::KeepTrying, input) {
+                        chosen = Some(*o);
+                    }
+                }
+                if let Some(o) = chosen {
+                    if let Some(s) = ctx.lesson.as_mut() {
+                        s.ladder.apply(o);
+                        let text = next_rung_text(s);
+                        self.phase = Phase::Between(text);
+                    }
+                }
+            }
+            Phase::Result { stars, accuracy } => {
+                ui::body(
+                    &format!("{}   {:.0} %", ui::stars_text(*stars), accuracy * 100.0),
+                    left,
+                    160.0,
+                    40.0,
+                );
+                let next = Self::next_target(ctx);
+                let mut y = 240.0;
+                if next.is_some() && ui::button("Next lesson", left, y, 220.0, 56.0, true, input) {
+                    self.pending = Some(Self::go_next(ctx));
+                }
+                if next.is_some() {
+                    y += 72.0;
+                }
+                if ui::button("Retry", left, y, 220.0, 56.0, next.is_none(), input) {
+                    if let Some(s) = ctx.lesson.as_mut() {
+                        s.ladder = s.ladder.restart();
+                        s.passed_rungs = 0;
+                        s.is_review = false;
+                    }
+                    self.pending = self.start_rung(ctx);
+                }
+                if ui::button("Back to course", left, y + 72.0, 220.0, 56.0, false, input) {
+                    self.pending = Some(NeothesiaEvent::ShowCourses);
+                }
+            }
+        }
+    }
+}

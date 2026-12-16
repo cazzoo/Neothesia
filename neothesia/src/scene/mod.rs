@@ -1,3 +1,4 @@
+pub mod courses;
 pub mod focus;
 pub mod library;
 pub mod mic_calibration_scene;
