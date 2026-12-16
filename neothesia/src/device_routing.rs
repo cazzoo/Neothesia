@@ -10,6 +10,8 @@ pub struct Routed {
     pub to_scene: Option<(u8, MidiMessage)>,
     pub to_synth: Option<(u8, MidiMessage)>,
     pub toast: Option<String>,
+    /// Hand the event to the LUMI driver (SysEx replies, hot-plug).
+    pub to_lumi: bool,
 }
 
 pub fn route(event: &DeviceEvent, settings: &HashMap<DeviceId, DeviceSettings>) -> Routed {
@@ -24,19 +26,25 @@ pub fn route(event: &DeviceEvent, settings: &HashMap<DeviceId, DeviceSettings>) 
                 to_scene: Some((*channel, *message)),
                 to_synth: game_sound.then_some((*channel, *message)),
                 toast: None,
+                to_lumi: false,
             }
         }
         DeviceEvent::Connected(info) => Routed {
             toast: Some(format!("🎹 Connected: {}", info.name)),
+            to_lumi: true,
             ..Routed::default()
         },
         DeviceEvent::Disconnected(id) => Routed {
             toast: Some(format!("🎹 Disconnected: {id}")),
+            to_lumi: true,
             ..Routed::default()
         },
         DeviceEvent::SysEx { device, bytes } => {
             log::debug!("[MIDI-IN] SysEx from {device}: {} bytes", bytes.len());
-            Routed::default()
+            Routed {
+                to_lumi: true,
+                ..Routed::default()
+            }
         }
     }
 }
@@ -83,12 +91,18 @@ mod tests {
     }
 
     #[test]
-    fn sysex_goes_nowhere() {
+    fn sysex_goes_to_the_lumi_driver_only() {
         let ev = DeviceEvent::SysEx {
             device: DeviceId("P".into()),
             bytes: vec![0xF0, 0x7E, 0xF7],
         };
-        assert_eq!(route(&ev, &settings(true)), Routed::default());
+        assert_eq!(
+            route(&ev, &settings(true)),
+            Routed {
+                to_lumi: true,
+                ..Routed::default()
+            }
+        );
     }
 
     #[test]

@@ -51,6 +51,13 @@ pub struct MacroquadContext {
 
     pub midi_input: MacroquadMidiInputManager,
 
+    /// Drives the first connected LUMI (key lights during songs).
+    pub lumi: crate::lumi_driver::LumiDriver,
+    /// Set by the playing scene each frame; consumed by the main loop.
+    pub lumi_view: Option<crate::lumi_driver::SongView>,
+    /// Every enabled device is a LUMI: notes outside its range are not held against the player.
+    pub lumi_excuse: bool,
+
     pub resume_playback_time: Option<f32>,
 
     /// Song to resume when returning from settings
@@ -118,6 +125,9 @@ impl MacroquadContext {
             song_library_db,
             frame_timestamp: std::time::Instant::now(),
             midi_input,
+            lumi: crate::lumi_driver::LumiDriver::new(),
+            lumi_view: None,
+            lumi_excuse: false,
             resume_playback_time: None,
             resume_song: None,
             toast: ToastManager::new(),

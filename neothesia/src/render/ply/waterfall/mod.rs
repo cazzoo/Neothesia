@@ -221,6 +221,36 @@ impl PlyWaterfallRenderer {
             .collect()
     }
 
+    /// Notes still sounding or starting before `until`, coloured like the waterfall bars
+    /// (theme colour by pitch class, dimmed for the non-right-hand channel).
+    pub fn lumi_notes(&self, from: f32, until: f32) -> Vec<crate::lumi_driver::UpcomingNote> {
+        if !self.initialized || self.config.color_scheme.is_empty() {
+            return Vec::new();
+        }
+        self.notes
+            .inner()
+            .iter()
+            .filter(|n| n.channel != 9)
+            .filter_map(|n| {
+                let start = n.start.as_secs_f32();
+                let end = start + n.duration.as_secs_f32();
+                if end <= from || start >= until {
+                    return None;
+                }
+                let c = &self.config.color_scheme
+                    [(n.note % 12) as usize % self.config.color_scheme.len()];
+                let k = if n.channel == 0 { 1.0 } else { 0.5 };
+                let ch = |v: f32| (v * k).clamp(0.0, 255.0) as u8;
+                Some(crate::lumi_driver::UpcomingNote {
+                    note: n.note,
+                    start,
+                    end,
+                    colour: [ch(c.r), ch(c.g), ch(c.b)],
+                })
+            })
+            .collect()
+    }
+
     /// Get notes that should be highlighted (about to be played within threshold)
     pub fn get_upcoming_notes(&self, threshold: f32) -> Vec<u8> {
         if !self.initialized {

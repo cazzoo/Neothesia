@@ -1,9 +1,10 @@
-//! Pure logic for LUMI key lights and automatic octave shifting.
-// Task 6 wires this module into the app and removes this allow.
-#![allow(dead_code, unused_imports)]
+//! LUMI key lights and automatic octave shifting: pure logic plus the app-side driver.
 
+mod driver;
 mod lights;
 mod octave;
+pub mod panic_hook;
 
-pub use lights::{light_frame, key_for_note, LightInputs, OctaveModel, UpcomingNote};
+pub use driver::{excuse_out_of_range, DriverSettings, LumiDriver, SongView};
+pub use lights::{key_for_note, light_frame, LightInputs, OctaveModel, UpcomingNote};
 pub use octave::OctavePlanner;

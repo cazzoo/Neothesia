@@ -422,6 +422,12 @@ pub struct PlyPlayingScene {
     live_score: LiveScoreTracker,
     effects: EffectsManager,
     last_timing_quality: Option<TimingQuality>,
+
+    // LUMI hints: key flashes `(note, correct, until)` in song time, the LUMI's key range
+    // when out-of-range notes are excused, and what the range overlay shows.
+    lumi_flashes: Vec<(u8, bool, f32)>,
+    lumi_excuse_range: Option<(u8, u8)>,
+    lumi_overlay: (Option<(u8, u8)>, Option<i8>, Option<i8>),
 }
 
 impl PlyPlayingScene {
@@ -477,7 +483,41 @@ impl PlyPlayingScene {
             live_score: LiveScoreTracker::new().with_total_notes(total_notes_in_song),
             effects: EffectsManager::new(),
             last_timing_quality: None,
+            lumi_flashes: Vec::new(),
+            lumi_excuse_range: None,
+            lumi_overlay: (None, None, None),
         }
+    }
+
+    /// A note with no key on the LUMI cannot be played there; it is not held against the player.
+    fn lumi_excused(&self, note: u8) -> bool {
+        self.lumi_excuse_range
+            .is_some_and(|(lo, hi)| note < lo || note > hi)
+    }
+
+    /// Hand the driver this frame's song state and refresh the overlay.
+    fn feed_lumi(&mut self, ctx: &mut MacroquadContext) {
+        self.lumi_excuse_range = if ctx.lumi_excuse { ctx.lumi.range() } else { None };
+        self.lumi_overlay = (ctx.lumi.range(), ctx.lumi.pending_shift(), ctx.lumi.out_of_range_hint());
+        if !ctx.lumi.is_driving() {
+            return;
+        }
+        let now = self.playback_time;
+        self.lumi_flashes.retain(|f| f.2 > now);
+        let lead = ctx.lumi.lead();
+        let window = lead.max(4.0);
+        let notes = self
+            .waterfall
+            .as_ref()
+            .map(|w| w.lumi_notes(now, now + window))
+            .unwrap_or_default();
+        ctx.lumi_view = Some(crate::lumi_driver::SongView {
+            now,
+            lead,
+            notes,
+            waiting: self.waiting_for_notes.iter().copied().collect(),
+            flashes: self.lumi_flashes.clone(),
+        });
     }
 
     pub fn new_resumed(song: Song, resume_time: f32, session: &crate::common::SessionConfig) -> Self {
@@ -797,8 +837,15 @@ impl PlyPlayingScene {
 
         self.waiting_for_notes.remove(&pressed_note);
 
+        let now = self.playback_time;
         if let Some(delta) = self.find_matching_note(pressed_note) {
             let quality = TimingQuality::from_delta(delta);
+            self.lumi_flashes
+                .push((pressed_note, quality != TimingQuality::Miss, now + 0.25));
+            if quality == TimingQuality::Miss && self.lumi_excused(pressed_note) {
+                // Out of the LUMI's range: not counted as a miss.
+                return;
+            }
             let (_, milestone) = self.live_score.on_note_hit(quality);
             self.last_timing_quality = Some(quality);
 
@@ -1853,6 +1900,11 @@ impl PlyScene for PlyPlayingScene {
         }
 
         // ── Playback advancement ──
+        self.lumi_excuse_range = if ctx.lumi_excuse { ctx.lumi.range() } else { None };
+        let excuse_range = self.lumi_excuse_range;
+        let excused_range = move |n: u8| excuse_range.is_some_and(|(lo, hi)| n < lo || n > hi);
+        // Notes that became out of range after a shift no longer block wait mode.
+        self.waiting_for_notes.retain(|n| !excused_range(*n));
         if !self.paused && !self.is_seeking {
             let speed = self.speed_multiplier;
 
@@ -1861,7 +1913,7 @@ impl PlyScene for PlyPlayingScene {
                 if let Some(waterfall) = &self.waterfall {
                     let active = waterfall.get_active_notes();
                     for (note, _) in &active {
-                        if !self.waiting_for_notes.contains(note) {
+                        if !self.waiting_for_notes.contains(note) && !excused_range(*note) {
                             self.waiting_for_notes.insert(*note);
                         }
                     }
@@ -1996,6 +2048,7 @@ impl PlyScene for PlyPlayingScene {
         self.mouse_was_pressed = mouse_down;
 
         self.effects.update(delta);
+        self.feed_lumi(ctx);
 
         if !self.paused && !self.looper_active && self.playback_time >= self.song_length {
             return Some(NeothesiaEvent::ShowScore {
@@ -2045,6 +2098,8 @@ impl PlyScene for PlyPlayingScene {
             waterfall.render_ply(0.0, 0.0, sw, sh);
         }
         self.piano_keyboard.render();
+        let (range, shift, hint) = self.lumi_overlay;
+        self.piano_keyboard.render_lumi_range(range, shift, hint);
 
         self.render_score_panel();
         self.render_timing_feedback();

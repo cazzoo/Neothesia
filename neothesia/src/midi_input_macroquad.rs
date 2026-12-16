@@ -93,6 +93,11 @@ impl MacroquadMidiInputManager {
         self.manager.devices()
     }
 
+    /// Send raw bytes (SysEx) to a device.
+    pub fn send(&mut self, id: &DeviceId, bytes: &[u8]) -> Result<(), String> {
+        self.manager.send(id, bytes)
+    }
+
     pub fn settings(&self) -> &HashMap<DeviceId, DeviceSettings> {
         self.manager.settings()
     }

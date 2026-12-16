@@ -10,7 +10,6 @@ mod song;
 mod song_library;
 mod scoring_data;
 mod utils;
-mod lumi_controller;
 mod lumi_probe;
 mod lumi_driver;
 

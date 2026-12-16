@@ -83,8 +83,18 @@ impl MacroquadNeothesia {
                 if let Some(toast) = routed.toast {
                     self.context.toast.show(toast);
                 }
+                if routed.to_lumi {
+                    self.context.lumi.on_device_event(event);
+                    if !matches!(event, devices::DeviceEvent::SysEx { .. }) {
+                        let devices = self.context.midi_input.devices();
+                        self.context.lumi.sync(&devices);
+                        self.context.lumi_excuse =
+                            crate::lumi_driver::excuse_out_of_range(&devices);
+                    }
+                }
             }
         }
+        self.pump_lumi();
         self.context
             .midi_input
             .persist_new_devices(&mut self.context.config);
@@ -95,7 +105,51 @@ impl MacroquadNeothesia {
         }
     }
     
+    /// Run the LUMI driver once and send what it produced.
+    fn pump_lumi(&mut self) {
+        let view = self.context.lumi_view.take().unwrap_or_default();
+        let out = self.context.lumi.update(std::time::Instant::now(), &view);
+        for (id, bytes) in out {
+            if let Err(e) = self.context.midi_input.send(&id, &bytes) {
+                log::debug!("[LUMI] send to {id} failed: {e}");
+            }
+        }
+        if let Some(notice) = self.context.lumi.take_notice() {
+            self.context.toast.show(notice);
+        }
+    }
+
+    /// Leave API mode before the app exits.
+    fn shutdown(&mut self) {
+        self.context.lumi.end_song(std::time::Instant::now());
+        self.context.lumi_view = None;
+        self.pump_lumi();
+    }
+
+    /// Song scenes light the LUMI; every other scene releases it.
+    fn sync_lumi_lifecycle(&mut self, event: &NeothesiaEvent) {
+        let starts_song = matches!(
+            event,
+            NeothesiaEvent::StartSession { .. }
+                | NeothesiaEvent::ResumePlay(..)
+                | NeothesiaEvent::ResumeFromSettings
+        );
+        if matches!(event, NeothesiaEvent::MidiInput { .. }) {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if starts_song {
+            let devices = self.context.midi_input.devices();
+            self.context.lumi_excuse = crate::lumi_driver::excuse_out_of_range(&devices);
+            self.context.lumi.sync(&devices);
+            self.context.lumi.begin_song(now);
+        } else {
+            self.context.lumi.end_song(now);
+        }
+    }
+
     fn handle_event(&mut self, event: NeothesiaEvent) {
+        self.sync_lumi_lifecycle(&event);
         match event {
             NeothesiaEvent::StartSession { song, config } => {
                 log::info!("🎯 EVENT: StartSession '{}'", song.file.name);
@@ -195,6 +249,8 @@ pub async fn main() {
     )
     .init();
 
+    crate::lumi_driver::panic_hook::install();
+
     // Initialize custom fonts for Sonic Obsidian design
     crate::scene::ply_fonts::init_fonts().await;
 
@@ -241,4 +297,6 @@ pub async fn main() {
         // Request next frame
         next_frame().await;
     }
+
+    app.shutdown();
 }
