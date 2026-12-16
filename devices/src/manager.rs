@@ -1,8 +1,8 @@
 use crate::{
-    DeviceEvent, DeviceId, DeviceInfo, DeviceSettings, PortBackend, PortHandle, classify,
-    default_settings, normalize_port_name,
+    DeviceEvent, DeviceId, DeviceInfo, DeviceSettings, OutputHandle, PortBackend, PortHandle,
+    classify, default_settings, normalize_port_name,
 };
-use midi_file::midly::{self, MidiMessage, live::LiveEvent, num::u7};
+use midi_file::midly::{MidiMessage, live::LiveEvent, num::u7};
 use std::{
     collections::{HashMap, HashSet},
     sync::mpsc::{Receiver, Sender, channel},
@@ -10,12 +10,16 @@ use std::{
 };
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(1);
+/// Partial SysEx buffers larger than this are dropped.
+const MAX_SYSEX: usize = 64 * 1024;
 
 struct OpenPort {
     _handle: Box<dyn PortHandle>,
     held: Vec<(u8, u7)>,
     /// Name group the device belongs to (ports sharing a name).
     group: String,
+    /// SysEx being reassembled (starts with F0).
+    sysex: Option<Vec<u8>>,
 }
 
 pub struct DeviceManager<B: PortBackend> {
@@ -30,6 +34,7 @@ pub struct DeviceManager<B: PortBackend> {
     known: HashMap<DeviceId, DeviceInfo>,
     open: HashMap<DeviceId, OpenPort>,
     failed: HashSet<DeviceId>,
+    outputs: HashMap<DeviceId, Box<dyn OutputHandle>>,
     group_counts: HashMap<String, Vec<String>>,
     /// Groups whose size changed since the last reconcile: all their devices restart.
     restart_groups: HashSet<String>,
@@ -55,6 +60,7 @@ impl<B: PortBackend> DeviceManager<B> {
             known: HashMap::new(),
             open: HashMap::new(),
             failed: HashSet::new(),
+            outputs: HashMap::new(),
             group_counts: HashMap::new(),
             restart_groups: HashSet::new(),
             tx,
@@ -164,6 +170,7 @@ impl<B: PortBackend> DeviceManager<B> {
             .collect();
         self.restart_groups.clear();
         for id in to_close {
+            self.outputs.remove(&id);
             if let Some(port) = self.open.remove(&id) {
                 for (channel, key) in port.held {
                     events.push(DeviceEvent::Midi {
@@ -197,6 +204,7 @@ impl<B: PortBackend> DeviceManager<B> {
                             _handle: handle,
                             held: Vec::new(),
                             group: normalize_port_name(&name).to_string(),
+                            sysex: None,
                         },
                     );
                     events.push(DeviceEvent::Connected(self.known[&id].clone()));
@@ -214,8 +222,37 @@ impl<B: PortBackend> DeviceManager<B> {
             let Some(port) = self.open.get_mut(&id) else {
                 continue;
             };
-            match LiveEvent::parse(&raw) {
-                Ok(LiveEvent::Midi { channel, message }) => {
+            if port.sysex.is_some() || raw.first() == Some(&0xF0) {
+                for &b in &raw {
+                    match b {
+                        0xF0 => port.sysex = Some(vec![0xF0]),
+                        0xF7 => {
+                            if let Some(mut bytes) = port.sysex.take() {
+                                bytes.push(0xF7);
+                                events.push(DeviceEvent::SysEx {
+                                    device: id.clone(),
+                                    bytes,
+                                });
+                            }
+                        }
+                        // Real-time bytes may interleave with SysEx; they carry no data here.
+                        0xF8..=0xFF => {}
+                        // Any other status byte aborts the message.
+                        0x80..=0xF6 => port.sysex = None,
+                        _ => {
+                            if let Some(buf) = &mut port.sysex {
+                                buf.push(b);
+                                if buf.len() > MAX_SYSEX {
+                                    port.sysex = None;
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if let Ok(LiveEvent::Midi { channel, message }) = LiveEvent::parse(&raw) {
+                {
                     let channel = channel.as_int();
                     let message = match message {
                         MidiMessage::NoteOn { key, vel } if vel.as_int() == 0 => {
@@ -240,18 +277,32 @@ impl<B: PortBackend> DeviceManager<B> {
                         message,
                     });
                 }
-                Ok(LiveEvent::Common(midly::live::SystemCommon::SysEx(body))) => {
-                    let body = body.iter().map(|b| b.as_int());
-                    let mut bytes = vec![0xF0];
-                    bytes.extend(body);
-                    if bytes.last() != Some(&0xF7) || bytes.len() == 1 {
-                        bytes.push(0xF7);
-                    }
-                    events.push(DeviceEvent::SysEx { device: id, bytes });
-                }
-                _ => {}
             }
         }
+    }
+
+    /// Sends raw bytes (e.g. one SysEx message) to the output paired with device `id`.
+    /// The output is opened on first use, matched by the same raw name + occurrence as the input.
+    pub fn send(&mut self, id: &DeviceId, bytes: &[u8]) -> Result<(), String> {
+        if !self.outputs.contains_key(id) {
+            let (_, name, occurrence) = self
+                .present
+                .iter()
+                .find(|(p, _, _)| p == id)
+                .ok_or_else(|| format!("device '{id}' is not present"))?;
+            let handle = self.backend.open_output(name, *occurrence)?;
+            self.outputs.insert(id.clone(), handle);
+        }
+        let result = self
+            .outputs
+            .get_mut(id)
+            .map(|o| o.send(bytes))
+            .unwrap_or_else(|| Err("no output".into()));
+        if result.is_err() {
+            // Drop the handle so the next send re-opens (e.g. after a replug).
+            self.outputs.remove(id);
+        }
+        result
     }
 
     pub fn devices(&self) -> Vec<(DeviceInfo, DeviceSettings, bool)> {
@@ -595,5 +646,93 @@ mod tests {
         fake.set_ports(&["Busy", "X"]);
         m.poll(t0 + Duration::from_secs(4));
         assert_eq!(fake.0.borrow().open_attempts.len(), 3); // Busy again + X
+    }
+
+    fn sysex_events(ev: &[DeviceEvent]) -> Vec<Vec<u8>> {
+        ev.iter()
+            .filter_map(|e| match e {
+                DeviceEvent::SysEx { bytes, .. } => Some(bytes.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn send_reaches_paired_output() {
+        let (mut m, fake) = mgr(&["Other", "LUMI Keys BLOCK"]);
+        fake.set_outputs(&["Other", "LUMI Keys BLOCK"]);
+        m.poll(Instant::now());
+        m.send(&id("LUMI Keys BLOCK"), &[0xF0, 1, 0xF7]).unwrap();
+        assert_eq!(
+            *fake.0.borrow().sent.lock().unwrap(),
+            vec![(1, vec![0xF0, 1, 0xF7])]
+        );
+    }
+
+    #[test]
+    fn send_pairs_by_normalised_name_on_alsa() {
+        let (mut m, fake) = mgr(&["LUMI Keys BLOCK 20:0"]);
+        fake.set_outputs(&["Midi Through 14:0", "LUMI Keys BLOCK 24:1"]);
+        m.poll(Instant::now());
+        m.send(&id("LUMI Keys BLOCK"), &[0xF0, 0xF7]).unwrap();
+        assert_eq!(fake.0.borrow().sent.lock().unwrap()[0].0, 1);
+    }
+
+    #[test]
+    fn send_without_output_errors() {
+        let (mut m, fake) = mgr(&["LUMI Keys BLOCK"]);
+        fake.set_outputs(&["Something else"]);
+        m.poll(Instant::now());
+        assert!(m.send(&id("LUMI Keys BLOCK"), &[0xF0, 0xF7]).is_err());
+        assert!(m.send(&id("Nope"), &[0xF0, 0xF7]).is_err());
+        assert!(fake.0.borrow().sent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sysex_split_across_callbacks() {
+        let (mut m, fake) = mgr(&["A"]);
+        let t0 = Instant::now();
+        m.poll(t0);
+        fake.send("A", &[0xF0, 0x00, 0x21]);
+        assert!(sysex_events(&m.poll(t0)).is_empty());
+        fake.send("A", &[0x10, 0x77, 0x00, 0xF7]);
+        assert_eq!(
+            sysex_events(&m.poll(t0)),
+            vec![vec![0xF0, 0x00, 0x21, 0x10, 0x77, 0x00, 0xF7]]
+        );
+    }
+
+    #[test]
+    fn new_f0_discards_partial() {
+        let (mut m, fake) = mgr(&["A"]);
+        let t0 = Instant::now();
+        m.poll(t0);
+        fake.send("A", &[0xF0, 1, 2]);
+        fake.send("A", &[0xF0, 9, 0xF7]);
+        assert_eq!(sysex_events(&m.poll(t0)), vec![vec![0xF0, 9, 0xF7]]);
+    }
+
+    #[test]
+    fn realtime_inside_split_sysex_keeps_reassembly() {
+        let (mut m, fake) = mgr(&["A"]);
+        let t0 = Instant::now();
+        m.poll(t0);
+        fake.send("A", &[0xF0, 1]);
+        fake.send("A", &[0xF8]);
+        fake.send("A", &[2, 0xF7]);
+        assert_eq!(sysex_events(&m.poll(t0)), vec![vec![0xF0, 1, 2, 0xF7]]);
+    }
+
+    #[test]
+    fn oversized_partial_sysex_is_dropped() {
+        let (mut m, fake) = mgr(&["A"]);
+        let t0 = Instant::now();
+        m.poll(t0);
+        fake.send("A", &[0xF0]);
+        for _ in 0..70 {
+            fake.send("A", &[0x11; 1024]);
+        }
+        fake.send("A", &[0xF7]);
+        assert!(sysex_events(&m.poll(t0)).is_empty());
     }
 }

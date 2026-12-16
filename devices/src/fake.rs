@@ -1,5 +1,13 @@
-use crate::{DeviceId, PortBackend, PortHandle};
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::mpsc::Sender};
+use crate::{DeviceId, OutputHandle, PortBackend, PortHandle, pick_output};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::Rc,
+    sync::{Arc, Mutex, mpsc::Sender},
+};
+
+type Sent = Arc<Mutex<Vec<(usize, Vec<u8>)>>>;
+type Sinks = HashMap<(String, usize), (DeviceId, Sender<(DeviceId, Vec<u8>)>)>;
 
 #[derive(Default)]
 pub struct FakeState {
@@ -8,7 +16,10 @@ pub struct FakeState {
     pub fail_open: Vec<String>,
     pub open_attempts: Vec<String>,
     /// Keyed by (port name, occurrence index) of the physical port that was opened.
-    pub sinks: HashMap<(String, usize), (DeviceId, Sender<(DeviceId, Vec<u8>)>)>,
+    pub outputs: Vec<String>,
+    /// (output index, bytes) for every message sent.
+    pub sent: Sent,
+    pub sinks: Sinks,
 }
 
 #[derive(Clone, Default)]
@@ -19,6 +30,10 @@ impl FakeBackend {
         let b = Self::default();
         b.set_ports(ports);
         b
+    }
+
+    pub fn set_outputs(&self, outputs: &[&str]) {
+        self.0.borrow_mut().outputs = outputs.iter().map(|s| s.to_string()).collect();
     }
 
     pub fn set_ports(&self, ports: &[&str]) {
@@ -40,6 +55,14 @@ impl FakeBackend {
         let st = self.0.borrow();
         let (id, tx) = st.sinks.values().find(|(i, _)| i.0 == id).unwrap();
         tx.send((id.clone(), bytes.to_vec())).unwrap();
+    }
+}
+
+struct FakeOutput(Sent, usize);
+impl OutputHandle for FakeOutput {
+    fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.0.lock().unwrap().push((self.1, bytes.to_vec()));
+        Ok(())
     }
 }
 
@@ -74,5 +97,15 @@ impl PortBackend for FakeBackend {
         st.sinks
             .insert((port_name.to_string(), occurrence), (id, sink));
         Ok(Box::new(FakeHandle))
+    }
+
+    fn open_output(
+        &mut self,
+        port_name: &str,
+        occurrence: usize,
+    ) -> Result<Box<dyn OutputHandle>, String> {
+        let index = pick_output(&self.0.borrow().outputs, port_name, occurrence)
+            .ok_or_else(|| format!("no MIDI output matches '{port_name}'"))?;
+        Ok(Box::new(FakeOutput(self.0.borrow().sent.clone(), index)))
     }
 }

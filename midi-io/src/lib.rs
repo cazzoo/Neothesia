@@ -133,8 +133,39 @@ impl MidiInputManager {
             .nth(occurrence)
             .ok_or_else(|| format!("port not found: {name} (#{occurrence})"))?;
         input
-            .connect(&port, "MidiIo-in-conn", move |_, data, _| callback(data), ())
+            .connect(
+                &port,
+                "MidiIo-in-conn",
+                move |_, data, _| callback(data),
+                (),
+            )
             .map(MidiInputConnection)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Raw output helpers addressed by position in the current listing.
+impl MidiOutputManager {
+    /// Names of all currently visible output ports, in listing order.
+    pub fn output_names(&self) -> Vec<String> {
+        self.output
+            .ports()
+            .iter()
+            .map(|p| self.output.port_name(p).unwrap_or_default())
+            .collect()
+    }
+
+    /// Connects to the `index`-th output port of a fresh listing.
+    pub fn connect_output_index(index: usize) -> Result<MidiOutputConnection, String> {
+        let output = midir::MidiOutput::new("MidiIo-out").map_err(|e| e.to_string())?;
+        let port = output
+            .ports()
+            .into_iter()
+            .nth(index)
+            .ok_or_else(|| format!("output port #{index} not found"))?;
+        output
+            .connect(&port, "MidiIo-out-conn")
+            .map(MidiOutputConnection)
             .map_err(|e| e.to_string())
     }
 }
