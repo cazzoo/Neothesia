@@ -46,7 +46,7 @@ rusqlite = { version = "0.30", features = ["bundled"] }
 chrono = "0.4"
 dirs = "6.0"
 thiserror.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
 # Macroquad for PLY rendering (renamed from macroquad-ply to avoid duplicate symbols)
