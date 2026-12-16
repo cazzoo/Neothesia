@@ -56,6 +56,8 @@ pub struct SessionStats {
     pub reuploads: u32,
     /// Times the session went Lost (no response for 6 s).
     pub lost_count: u32,
+    /// ACKs ahead of the last one (no in-flight match) that reseeded the index.
+    pub ack_reseeds: u32,
     pub firmware: Option<String>,
 }
 
@@ -345,6 +347,8 @@ impl LumiSession {
         let delta = counter.wrapping_sub(last) & COUNTER_MASK;
         if (1..=ACK_FORWARD_WINDOW).contains(&delta) {
             // Ping/other ACK advanced the device counter: reseed the next index.
+            self.stats.ack_reseeds += 1;
+            log::debug!("LUMI: ACK {counter} reseeds index (+{delta}, no in-flight match)");
             self.last_ack = Some(counter);
         } else if delta > COUNTER_MASK + 1 - ACK_STALE_WINDOW {
             // Stale duplicate of an older ACK: ignore.
@@ -818,6 +822,7 @@ mod tests {
         assert_eq!(*r.s.state(), SessionState::Ready);
         assert_eq!(r.s.stats().reuploads, 0);
         assert_eq!(r.data_count(), data, "zero re-uploads");
+        assert!(r.s.stats().ack_reseeds > 0, "ping ACKs reseed the index");
         // A frame written afterwards still lands (index seeded from ping ACKs).
         let mut keys = [[0u8; 3]; 24];
         keys[3] = [0, 255, 0];

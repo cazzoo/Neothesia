@@ -167,6 +167,8 @@ struct Probe<'a, I: ProbeIo> {
     t_first_ack: Option<Instant>,
     t_challenging: Option<Instant>,
     t_ready: Option<Instant>,
+    /// ack_reseeds snapshot taken when the 5 s ping stage ends.
+    ping_reseeds: Option<u32>,
     stages: Vec<Stage>,
 }
 
@@ -179,10 +181,11 @@ impl<'a, I: ProbeIo> Probe<'a, I> {
         let detail = if self.began {
             let st = self.session.stats();
             format!(
-                "{detail} [session {:?}, re-uploads {}, lost {}]",
+                "{detail} [session {:?}, re-uploads {}, lost {}, ack_reseeds={}]",
                 self.session.state(),
                 st.reuploads,
-                st.lost_count
+                st.lost_count,
+                st.ack_reseeds
             )
         } else {
             detail
@@ -368,8 +371,12 @@ impl<'a, I: ProbeIo> Probe<'a, I> {
                 Status::Pass,
                 upload_start,
                 format!(
-                    "{} packets, {} retransmits, {} re-uploads, lost {}x",
-                    stats.packets_sent, stats.retransmits, stats.reuploads, stats.lost_count
+                    "{} packets, {} retransmits, {} re-uploads, lost {}x, ack_reseeds={}",
+                    stats.packets_sent,
+                    stats.retransmits,
+                    stats.reuploads,
+                    stats.lost_count,
+                    stats.ack_reseeds
                 ),
             );
             self.now = at;
@@ -429,6 +436,7 @@ impl<'a, I: ProbeIo> Probe<'a, I> {
                 left_ready |= *self.session.state() != SessionState::Ready;
             }
             let got = self.session.stats().acks - before;
+            self.ping_reseeds = Some(self.session.stats().ack_reseeds);
             let churn = self.session.stats().reuploads - re0 + self.session.stats().lost_count
                 - lost0;
             let (status, note) = if left_ready || churn > 0 {
@@ -646,14 +654,20 @@ fn summary(
     {
         let st = p.session.stats();
         lines.push(format!(
-            "session: final state {:?}, re-uploads {}, lost {}, ACKs {}, aborted: {}",
+            "session: final state {:?}, re-uploads {}, lost {}, ack_reseeds={}, ACKs {}, aborted: {}",
             p.session.state(),
             st.reuploads,
             st.lost_count,
+            st.ack_reseeds,
             st.acks,
             p.aborted.as_deref().unwrap_or("no")
         ));
     }
+    let advances = p.ping_reseeds.is_some_and(|n| n > 0);
+    lines.push(format!(
+        "ack counter advances on pings: {}",
+        if advances { "yes" } else { "no" }
+    ));
     for s in &p.stages {
         lines.push(s.line());
     }
@@ -701,6 +715,7 @@ pub fn run_probe_with<I: ProbeIo>(io: &mut I) -> i32 {
         t_first_ack: None,
         t_challenging: None,
         t_ready: None,
+        ping_reseeds: None,
         stages: vec![Stage {
             name: "Environment",
             status: Status::Pass,
