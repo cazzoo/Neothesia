@@ -107,9 +107,8 @@ impl MacroquadContext {
         #[cfg(feature = "synth")]
         {
             use crate::output_manager::OutputDescriptor;
-            let soundfont_path = config.soundfont_path().cloned();
-            let descriptor = OutputDescriptor::Synth(soundfont_path);
-            output_manager.connect(descriptor);
+            output_manager.sync_from_config(&config);
+            output_manager.connect(OutputDescriptor::Synth(None));
             output_manager.connection().set_gain(config.audio_gain());
             output_manager.set_keyboard_gain(config.keyboard_gain());
             log::info!("Connected to synth output");

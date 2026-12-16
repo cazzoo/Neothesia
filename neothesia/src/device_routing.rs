@@ -61,6 +61,17 @@ pub fn route(
     }
 }
 
+/// Applies the bank's Touch setting to a player's key velocity.
+pub fn touch_adjusted(touch: neothesia_core::config::TouchV1, message: MidiMessage) -> MidiMessage {
+    match message {
+        MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => MidiMessage::NoteOn {
+            key,
+            vel: crate::sound::tone::apply_touch(touch, vel.as_int()).into(),
+        },
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,6 +97,18 @@ mod tests {
                 vel: u7::new(90),
             },
         }
+    }
+
+    #[test]
+    fn touch_applied_to_player_velocity() {
+        use neothesia_core::config::TouchV1;
+        let on = |v| MidiMessage::NoteOn { key: u7::new(60), vel: u7::new(v) };
+        assert_eq!(touch_adjusted(TouchV1::Soft, on(40)), on(((40.0f32 / 127.0).powf(0.7) * 127.0).round() as u8));
+        assert!(matches!(touch_adjusted(TouchV1::Soft, on(40)), MidiMessage::NoteOn { vel, .. } if vel.as_int() > 40));
+        assert_eq!(touch_adjusted(TouchV1::Fixed, on(40)), on(90));
+        assert_eq!(touch_adjusted(TouchV1::Normal, on(40)), on(40));
+        let off = MidiMessage::NoteOff { key: u7::new(60), vel: u7::new(0) };
+        assert_eq!(touch_adjusted(TouchV1::Fixed, off), off);
     }
 
     #[test]

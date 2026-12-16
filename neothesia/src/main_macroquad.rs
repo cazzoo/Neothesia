@@ -59,6 +59,7 @@ impl MacroquadNeothesia {
         self.context.ply_input_handler.update();
         self.context.window_state.update();
         self.context.toast.update();
+        self.context.output_manager.update();
 
         let scan_result = self.context.library_scan.as_mut().and_then(|s| s.poll());
         match scan_result {
@@ -113,6 +114,15 @@ impl MacroquadNeothesia {
                     );
                 }
                 if let Some((channel, message)) = routed.to_synth {
+                    if !routed.from_mic && matches!(message, midi_file::midly::MidiMessage::NoteOn { .. }) {
+                        // Any player key ends the preview.
+                        self.context.output_manager.cancel_preview();
+                    }
+                    let message = if routed.from_mic {
+                        message
+                    } else {
+                        crate::device_routing::touch_adjusted(self.context.config.touch(), message)
+                    };
                     let conn = self.context.output_manager.connection();
                     if routed.from_mic {
                         conn.midi_event_untracked(channel.into(), message);
