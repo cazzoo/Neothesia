@@ -23,6 +23,7 @@ mod achievements;
 mod challenges;
 mod course;
 mod coach;
+mod progress;
 mod effects;
 mod settings;
 mod ui;
