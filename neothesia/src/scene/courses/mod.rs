@@ -108,11 +108,18 @@ pub struct LessonPlay {
     pub speed: f32,
     /// "Rung 3/6 · 70 % speed · Right hand"
     pub label: String,
-    /// Run-recording key: "lesson:<course>/<lesson>".
+    /// Run-recording key: "lesson:<course>/<lesson>", or the song path for a drill.
     pub song_key: String,
+    /// Song seconds the lesson's time 0 sits at in the recorded song (0 outside drills).
+    pub time_offset: f32,
 }
 
 impl LessonPlay {
+    /// A drill on a song passage (recorded under the song's own key).
+    pub fn is_drill(&self) -> bool {
+        !self.song_key.starts_with("lesson:")
+    }
+
     pub fn is_scored(&self, note: &MidiNote) -> bool {
         track_active(self.active, self.rh_track, self.lh_track, note.track_id)
     }
@@ -140,10 +147,20 @@ pub struct LessonSession {
     pub is_review: bool,
     /// A failed target-speed attempt of this review already counted as a 0-star review.
     pub review_penalized: bool,
+    /// Drill on a passage of a song: no stars or progress are saved.
+    pub drill: Option<DrillInfo>,
     /// Rungs passed so far (for the "Rung n/m" indicator).
     pub passed_rungs: usize,
     /// Accuracy of the latest rung, for cards.
     pub last_accuracy: f32,
+}
+
+/// Where a drill's runs are recorded.
+#[derive(Debug, Clone)]
+pub struct DrillInfo {
+    pub song_path: std::path::PathBuf,
+    /// Start of the passage in the song, in seconds.
+    pub offset_secs: f32,
 }
 
 impl LessonSession {

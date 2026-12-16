@@ -242,6 +242,12 @@ impl MacroquadNeothesia {
                     None => self.event_queue.push(NeothesiaEvent::ShowCourses),
                 }
             }
+            NeothesiaEvent::StartDrill { song_path, section } => {
+                match crate::scene::courses::LessonScene::begin_drill(&mut self.context, &song_path, &section) {
+                    Some(scene) => self.current_scene = Box::new(scene) as Box<dyn PlyScene>,
+                    None => self.event_queue.push(NeothesiaEvent::ShowSongLibrary(None)),
+                }
+            }
             NeothesiaEvent::StartLessonRung { song, play } => {
                 self.context.resume_playback_time = None;
                 self.current_scene = Box::new(PlyPlayingScene::new_lesson(song, play)) as Box<dyn PlyScene>;

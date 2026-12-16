@@ -236,6 +236,27 @@ fn tag_phrase(tag: &str) -> &'static str {
     }
 }
 
+/// Error rate of bars `section.0..=section.1` in each run that has notes there, oldest
+/// first. `runs` is newest first, as `recent_runs` returns them; untimed runs are skipped.
+pub fn section_trend(runs: &[RunRecord], bars: &BarMap, section: (u32, u32)) -> Vec<f32> {
+    let (first, last) = (section.0.min(section.1), section.0.max(section.1));
+    runs.iter()
+        .rev()
+        .filter(|r| r.timed)
+        .filter_map(|run| {
+            let (mut notes, mut errors) = (0u32, 0u32);
+            for n in &run.notes {
+                let bar = bars.bar_at(n.time_s);
+                if (first..=last).contains(&bar) {
+                    notes += 1;
+                    errors += n.outcome.is_error() as u32;
+                }
+            }
+            (notes > 0).then(|| errors as f32 / notes as f32)
+        })
+        .collect()
+}
+
 /// "Bars 12–16 are tricky — mostly left-hand leaps."
 pub fn coach_text(section: &WeakSection) -> String {
     let place = if section.first_bar == section.last_bar {
@@ -294,6 +315,23 @@ mod tests {
 
     fn runs(n: usize, bad: impl Fn(u32, u32) -> bool + Copy) -> Vec<RunRecord> {
         (0..n).map(|_| run(10, Hand::Left, bad)).collect()
+    }
+
+    #[test]
+    fn section_trend_values() {
+        // Newest first: the bar 2 error count falls from 2/4 to 1/4 to 0/4 over time.
+        let newest = run(3, Hand::Right, |_, _| false);
+        let mid = run(3, Hand::Right, |b, i| b == 2 && i == 0);
+        let oldest = run(3, Hand::Right, |b, i| b == 2 && i < 2);
+        let mut untimed = run(3, Hand::Right, |_, _| true);
+        untimed.timed = false;
+        let runs = vec![newest, untimed, mid, oldest];
+        assert_eq!(section_trend(&runs, &bars(), (2, 2)), vec![0.5, 0.25, 0.0]);
+        // Two bars: 2 errors in 8 notes for the oldest run.
+        assert_eq!(section_trend(&runs, &bars(), (2, 3))[0], 0.25);
+        // Bars the runs never reached give no points; no runs give none.
+        assert!(section_trend(&runs, &bars(), (9, 9)).is_empty());
+        assert!(section_trend(&[], &bars(), (2, 2)).is_empty());
     }
 
     #[test]

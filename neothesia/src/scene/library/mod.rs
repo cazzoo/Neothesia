@@ -100,6 +100,7 @@ pub struct PlySongSelectedScene {
     song: Option<Song>,
     page: Option<self::selected_page::SongSelectedPage>,
     pending_event: Option<NeothesiaEvent>,
+    progress_loaded: bool,
 }
 
 impl PlySongSelectedScene {
@@ -124,13 +125,28 @@ impl PlySongSelectedScene {
             song: Some(song),
             page: Some(self::selected_page::SongSelectedPage::new(entry)),
             pending_event: None,
+            progress_loaded: false,
         }
     }
 }
 
 impl PlyScene for PlySongSelectedScene {
-    fn update(&mut self, _ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
+    fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
         use macroquad::prelude::*;
+
+        if !self.progress_loaded {
+            self.progress_loaded = true;
+            if let (Some(song), Some(page)) = (&self.song, &mut self.page) {
+                if let Some(path) = &song.path {
+                    let bars = crate::coach::bars::BarMap::from_file(&song.file);
+                    page.progress = crate::coach::advice::progress_trend(
+                        &ctx.song_library_db,
+                        &path.to_string_lossy(),
+                        &bars,
+                    );
+                }
+            }
+        }
 
         if is_key_pressed(KeyCode::Escape) {
             return Some(NeothesiaEvent::ShowSongLibrary(self.song.take()));

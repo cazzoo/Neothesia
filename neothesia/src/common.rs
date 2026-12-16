@@ -141,6 +141,11 @@ pub enum NeothesiaEvent {
         course_id: String,
         lesson_id: String,
     },
+    /// Drill one weak passage of a song (no stars; runs are recorded under the song).
+    StartDrill {
+        song_path: std::path::PathBuf,
+        section: crate::coach::analysis::WeakSection,
+    },
     /// Show Today's practice (the part list).
     StartPractice,
     /// Play one rung of the current lesson.

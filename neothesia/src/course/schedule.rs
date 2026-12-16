@@ -303,6 +303,23 @@ mod tests {
     }
 
     #[test]
+    fn warmup_uses_weak_tag() {
+        let courses = [course()];
+        let progress = vec![prog("a", 3, 90, 130), prog("b", 2, 99, 130)];
+        // Without weak tags the most recently passed lesson (b) warms up.
+        let none = todays_practice(&courses, &progress, &[], 100);
+        assert_eq!(none[0], (PracticePart::WarmUp, k("b")));
+        let weak = |t: &str| vec![t.to_string()];
+        let got = todays_practice(&courses, &progress, &weak("right_hand"), 100);
+        assert_eq!(got[0], (PracticePart::WarmUp, k("a")));
+        let got = todays_practice(&courses, &progress, &weak("left_hand"), 100);
+        assert_eq!(got[0], (PracticePart::WarmUp, k("b")));
+        // The first weak tag with a matching passed lesson wins.
+        let both = vec!["chord".to_string(), "right_hand".to_string()];
+        assert_eq!(todays_practice(&courses, &progress, &both, 100)[0], (PracticePart::WarmUp, k("a")));
+    }
+
+    #[test]
     fn todays_practice_same_lesson_id_in_two_courses() {
         let mut other = course();
         other.id = "d".into();

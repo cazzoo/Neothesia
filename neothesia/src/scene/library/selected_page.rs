@@ -16,6 +16,20 @@ pub struct SongSelectedPage {
     pub mode_selector: ModeSelector,
     pub session_config: SessionConfigWidget,
     pub scroll_offset: f32,
+    /// Progress view: the song's main weak passage (first bar, last bar) and its error
+    /// rate in each run, oldest first. `None` until the song has a weak passage.
+    pub progress: Option<((u32, u32), Vec<f32>)>,
+}
+
+/// Encouraging one-liner for a trend of error rates (oldest first).
+pub fn trend_message(trend: &[f32]) -> &'static str {
+    match (trend.first(), trend.last()) {
+        (Some(first), Some(last)) if trend.len() > 1 && last < first => {
+            "Getting steadier every time \u{2014} keep it up!"
+        }
+        (Some(_), Some(_)) if trend.len() > 1 => "Keep at it \u{2014} short, slow practice pays off.",
+        _ => "A few more runs will show your progress here.",
+    }
 }
 
 impl SongSelectedPage {
@@ -31,7 +45,40 @@ impl SongSelectedPage {
                 64.0 + 360.0 + spacing::LG + 56.0 + 56.0 + spacing::LG,
             ),
             scroll_offset: 0.0,
+            progress: None,
         }
+    }
+
+    /// Progress view under the title: mistakes per run on the song's weak passage.
+    fn render_progress(&self, x: f32, y: f32) {
+        let Some(((first, last), trend)) = &self.progress else {
+            return;
+        };
+        let place = if first == last { format!("bar {first}") } else { format!("bars {first}\u{2013}{last}") };
+        ply_fonts::draw_label(
+            &format!("PROGRESS \u{00b7} {}", place.to_uppercase()),
+            x,
+            y,
+            10.0,
+            Color::new(0.67, 0.66, 0.69, 1.0),
+        );
+        let bar_w = 18.0;
+        let max_h = 36.0;
+        let (pr, pg, pb) = colors::to_normalized(colors::PRIMARY);
+        for (i, rate) in trend.iter().rev().take(10).rev().enumerate() {
+            let h = (rate.clamp(0.0, 1.0) * max_h).max(2.0);
+            let bx = x + i as f32 * (bar_w + 4.0);
+            draw_rectangle(bx, y + 8.0 + max_h - h, bar_w, h, Color::new(pr, pg, pb, 0.8));
+        }
+        let text_x = x + trend.len().min(10) as f32 * (bar_w + 4.0) + 12.0;
+        let latest = trend.last().map(|r| format!("{:.0} % mistakes now. ", r * 100.0)).unwrap_or_default();
+        ply_fonts::draw_body(
+            &format!("{latest}{}", trend_message(trend)),
+            text_x,
+            y + 8.0 + max_h - 6.0,
+            12.0,
+            Color::new(0.97, 0.96, 0.99, 1.0),
+        );
     }
 
     fn build_session_config(&self) -> SessionConfig {
@@ -194,6 +241,8 @@ impl SongSelectedPage {
             16.0,
             Color::new(artist_r, artist_g, artist_b, 0.8),
         );
+
+        self.render_progress(back_x, title_y + 108.0);
 
         let stats_x = content_x + hero_w - 260.0;
         let stats_y = hero_y + 120.0;
@@ -451,4 +500,17 @@ pub enum SongSelectedInteraction {
     NavigateToSettings,
     ModeSelected(PlayMode),
     StartSession { config: SessionConfig },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trend_message;
+
+    #[test]
+    fn trend_message_is_encouraging() {
+        assert!(trend_message(&[0.5, 0.2]).contains("steadier"));
+        assert!(trend_message(&[0.2, 0.5]).contains("Keep at it"));
+        assert!(trend_message(&[0.3]).contains("more runs"));
+        assert!(trend_message(&[]).contains("more runs"));
+    }
 }

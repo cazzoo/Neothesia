@@ -134,6 +134,17 @@ impl BarMap {
         seg.bar + bars as u32
     }
 
+    /// Tempo in beats per minute (quarter notes) at song time `secs`.
+    pub fn bpm_at(&self, secs: f32) -> f32 {
+        let seg = self
+            .tempos
+            .iter()
+            .rev()
+            .find(|s| s.secs <= secs as f64)
+            .unwrap_or(&self.tempos[0]);
+        (60_000_000.0 / seg.us_per_quarter as f64) as f32
+    }
+
     /// Start of bar `first` and end of bar `last` in seconds.
     pub fn bar_range_secs(&self, first: u32, last: u32) -> (f32, f32) {
         let last = last.max(first);
@@ -205,6 +216,13 @@ mod tests {
         let b = BarMap::from_file(&file);
         assert_eq!(b.bar_at(1.4), 1);
         assert_eq!(b.bar_at(1.5), 2);
+    }
+
+    #[test]
+    fn bpm_follows_tempo_changes() {
+        let b = BarMap::new(480, &[(0, 500_000), (3840, 1_000_000)], &[]);
+        assert!((b.bpm_at(0.0) - 120.0).abs() < 1e-3);
+        assert!((b.bpm_at(4.5) - 60.0).abs() < 1e-3);
     }
 
     #[test]

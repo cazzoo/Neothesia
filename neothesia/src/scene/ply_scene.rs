@@ -974,6 +974,15 @@ impl PlyPlayingScene {
     }
 
     /// Record this run (every expected note with its outcome) at song end.
+    /// Where leaving a lesson rung goes: the song list for a drill, else Courses.
+    fn lesson_exit(&self) -> NeothesiaEvent {
+        if self.lesson.as_ref().is_some_and(|l| l.play.is_drill()) {
+            NeothesiaEvent::ShowSongLibrary(None)
+        } else {
+            NeothesiaEvent::ShowCourses
+        }
+    }
+
     fn save_run(&self, ctx: &MacroquadContext) {
         let key = match (&self.lesson, &self.song.path) {
             (Some(l), _) => l.play.song_key.clone(),
@@ -984,6 +993,8 @@ impl PlyPlayingScene {
             Some(l) => Some((l.play.rh_track, l.play.lh_track)),
             None => crate::coach::two_part_map(&self.song.file.tracks),
         };
+        // A drill's time 0 is the start of its passage in the song.
+        let offset = self.lesson.as_ref().map_or(0.0, |l| l.play.time_offset);
         let expected: Vec<(f32, u8, crate::course::Hand)> = self
             .song
             .file
@@ -991,10 +1002,11 @@ impl PlyPlayingScene {
             .iter()
             .flat_map(|t| t.notes.iter())
             .filter(|n| self.lesson.as_ref().is_none_or(|l| l.play.is_scored(n)))
-            .map(|n| (n.start.as_secs_f32(), n.note, crate::coach::hand_for(n, map)))
+            .map(|n| (n.start.as_secs_f32() + offset, n.note, crate::coach::hand_for(n, map)))
             .collect();
+        let presses: Vec<(u8, f32)> = self.presses.iter().map(|(p, t)| (*p, *t + offset)).collect();
         let timed = !self.wait_mode;
-        let run = crate::coach::recorder::build_run(&key, self.speed_multiplier, timed, &expected, &self.presses);
+        let run = crate::coach::recorder::build_run(&key, self.speed_multiplier, timed, &expected, &presses);
         if let Err(e) = ctx.song_library_db.save_run(&run) {
             log::warn!("Could not save run: {e}");
         }
@@ -1462,7 +1474,7 @@ impl PlyPlayingScene {
             self.paused = true;
             if locked {
                 // No resume bookkeeping: nothing of a rung may leak into a normal song.
-                return Some(NeothesiaEvent::ShowCourses);
+                return Some(self.lesson_exit());
             }
             ctx.resume_playback_time = Some(self.playback_time);
             // Persist scene-local speed so new_resumed restores it (wait mode
@@ -1988,7 +2000,7 @@ impl PlyScene for PlyPlayingScene {
         // ── Keyboard shortcuts ──
         if is_key_pressed(KeyCode::Escape) {
             if self.lesson.is_some() {
-                return Some(NeothesiaEvent::ShowCourses);
+                return Some(self.lesson_exit());
             }
             self.paused = true;
             ctx.resume_playback_time = Some(self.playback_time);
@@ -2015,7 +2027,7 @@ impl PlyScene for PlyPlayingScene {
         if mouse_just_pressed {
             if let Some(event) = self.handle_close_button_click(mouse_x, mouse_y) {
                 if self.lesson.is_some() {
-                    return Some(NeothesiaEvent::ShowCourses);
+                    return Some(self.lesson_exit());
                 }
                 self.paused = true;
                 ctx.resume_playback_time = Some(self.playback_time);
@@ -2029,7 +2041,7 @@ impl PlyScene for PlyPlayingScene {
                 self.handle_song_info_click(mouse_x, mouse_y, mouse_just_pressed, ctx)
             {
                 if self.lesson.is_some() && !matches!(event, NeothesiaEvent::MidiInput { .. }) {
-                    return Some(NeothesiaEvent::ShowCourses);
+                    return Some(self.lesson_exit());
                 }
                 return Some(event);
             }
@@ -2790,11 +2802,28 @@ fn format_score_display(score: u64) -> String {
 pub struct PlyScoreScene {
     song: Song,
     score_data: crate::scoring_data::ScoreData,
+    /// Coach advice, computed once on the first frame; `None` hides the panel.
+    panel: Option<crate::scene::coach_panel::CoachPanel>,
+    panel_loaded: bool,
+    pending: Option<NeothesiaEvent>,
 }
 
 impl PlyScoreScene {
     pub fn new(song: Song, score_data: crate::scoring_data::ScoreData) -> Self {
-        Self { song, score_data }
+        Self { song, score_data, panel: None, panel_loaded: false, pending: None }
+    }
+
+    /// Build the coach panel from the recorded runs (once).
+    fn load_coach_panel(&mut self, ctx: &MacroquadContext) {
+        self.panel_loaded = true;
+        let Some(path) = self.song.path.clone() else {
+            return;
+        };
+        let bars = crate::coach::bars::BarMap::from_file(&self.song.file);
+        let key = path.to_string_lossy().into_owned();
+        let courses = crate::scene::courses::load_all_courses();
+        let advice = crate::coach::advice::song_advice(&ctx.song_library_db, &key, &bars, &courses);
+        self.panel = crate::scene::coach_panel::CoachPanel::new(&advice, &courses);
     }
 
     pub fn from_live_score(song: Song, live_score: &crate::scoring::LiveScoreTracker) -> Self {
@@ -2802,6 +2831,9 @@ impl PlyScoreScene {
 
         Self {
             song,
+            panel: None,
+            panel_loaded: false,
+            pending: None,
             score_data: crate::scoring_data::ScoreData {
                 total_notes: result.total_notes as usize,
                 correct_notes: (result.total_notes - result.miss_count) as usize,
@@ -2898,6 +2930,13 @@ impl PlyScoreScene {
 impl PlyScene for PlyScoreScene {
     fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
         use macroquad::prelude::*;
+
+        if !self.panel_loaded {
+            self.load_coach_panel(ctx);
+        }
+        if let Some(event) = self.pending.take() {
+            return Some(event);
+        }
 
         // Keyboard shortcuts
         if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Enter) {
@@ -3411,6 +3450,24 @@ impl PlyScene for PlyScoreScene {
         // === FOOTER STATS ===
         let footer_y = screen_h - 60.0;
         let footer_w = content_w;
+
+        // Coach panel (only when there is advice)
+        if let Some(panel) = &self.panel {
+            let py = (footer_y - panel.height() - 12.0).max(stats_y + stats_h + card_gap);
+            let (mx, my) = vmouse();
+            let input = (mx, my, is_mouse_button_pressed(MouseButton::Left));
+            match panel.render(content_x, py, content_w, input) {
+                Some(crate::scene::coach_panel::CoachAction::Drill(section)) => {
+                    if let Some(path) = self.song.path.clone() {
+                        self.pending = Some(NeothesiaEvent::StartDrill { song_path: path, section });
+                    }
+                }
+                Some(crate::scene::coach_panel::CoachAction::Lesson(course_id, lesson_id)) => {
+                    self.pending = Some(NeothesiaEvent::StartLesson { course_id, lesson_id });
+                }
+                None => {}
+            }
+        }
         let stat_w = footer_w / 4.0;
 
         // Time Played

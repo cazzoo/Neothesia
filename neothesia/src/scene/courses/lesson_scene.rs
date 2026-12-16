@@ -2,12 +2,12 @@
 //! cards, and the result screen. The ladder state lives in `MacroquadContext::lesson`.
 
 use super::{
-    LessonPlay, LessonSession, chord_warning, hand_name, is_mic_only, lesson_tracks,
+    DrillInfo, LessonPlay, LessonSession, chord_warning, hand_name, is_mic_only, lesson_tracks,
     load_all_courses, today, ui,
 };
 use crate::context_macroquad::MacroquadContext;
 use crate::course::{
-    Hands, Ladder, LessonProgress, Offer, RungOutcome, is_unlocked, lesson_notes, lesson_song,
+    Course, Hands, Ladder, LessonProgress, Unit, Offer, RungOutcome, is_unlocked, lesson_notes, lesson_song,
     lesson_stars,
 };
 use crate::scene::ply_scene::PlyScene;
@@ -29,6 +29,11 @@ pub struct LessonScene {
     phase: Phase,
     mic_only: bool,
     pending: Option<NeothesiaEvent>,
+}
+
+/// Where leaving a lesson goes: back to the song for a drill, else the Courses screen.
+fn exit_event(drill: bool) -> NeothesiaEvent {
+    if drill { NeothesiaEvent::ShowSongLibrary(None) } else { NeothesiaEvent::ShowCourses }
 }
 
 fn offer_label(o: Offer) -> &'static str {
@@ -80,6 +85,47 @@ impl LessonScene {
             ladder,
             is_review,
             review_penalized: false,
+            drill: None,
+            passed_rungs: 0,
+            last_accuracy: 0.0,
+        });
+        Some(Self {
+            phase: Phase::Instruction,
+            mic_only: is_mic_only(&ctx.midi_input.devices()),
+            pending: None,
+        })
+    }
+
+    /// Start a drill on a weak passage of the song at `song_path`.
+    pub fn begin_drill(
+        ctx: &mut MacroquadContext,
+        song_path: &std::path::Path,
+        section: &crate::coach::analysis::WeakSection,
+    ) -> Option<Self> {
+        let lesson = crate::course::generate::drill_lesson(song_path, section);
+        if let Err(e) = lesson_notes(&lesson) {
+            log::error!("Cannot drill {song_path:?}: {e}");
+            ctx.toast.show("This passage cannot be practiced".to_string());
+            return None;
+        }
+        let offset_secs = midi_file::MidiFile::new(song_path)
+            .map(|f| crate::coach::bars::BarMap::from_file(&f).bar_range_secs(section.first_bar, section.last_bar).0)
+            .unwrap_or(0.0);
+        let ladder = Ladder::new(lesson.hands, lesson.goal);
+        let course = Course {
+            id: "drill".into(),
+            title: "Practice".into(),
+            description: String::new(),
+            units: vec![Unit { id: "drill".into(), title: "Practice".into(), lessons: vec![lesson] }],
+        };
+        ctx.practice_queue.clear();
+        ctx.lesson = Some(LessonSession {
+            course,
+            lesson_id: "drill".into(),
+            ladder,
+            is_review: false,
+            review_penalized: false,
+            drill: Some(DrillInfo { song_path: song_path.to_path_buf(), offset_secs }),
             passed_rungs: 0,
             last_accuracy: 0.0,
         });
@@ -154,6 +200,10 @@ impl LessonScene {
         let goal = s.lesson().map(|l| l.goal).unwrap_or(0.8);
         let accuracy = s.ladder.final_accuracy().unwrap_or(s.last_accuracy);
         let stars = lesson_stars(s.ladder.final_accuracy(), goal);
+        if s.drill.is_some() {
+            // Drills earn no stars and leave lesson progress alone.
+            return Phase::Result { stars: 0, accuracy };
+        }
         let course_id = s.course.id.clone();
         let lesson_id = s.lesson_id.clone();
         let is_review = s.is_review && !s.review_penalized;
@@ -176,12 +226,13 @@ impl LessonScene {
         let s = ctx.lesson.as_ref()?;
         let lesson = s.lesson()?;
         let rung = s.ladder.current()?;
+        let drill = s.drill.is_some();
         let notes = match lesson_notes(lesson) {
             Ok(n) => n,
             Err(e) => {
                 log::error!("Lesson '{}' cannot be played: {e}", lesson.id);
                 ctx.toast.show("This lesson cannot be played".to_string());
-                return Some(NeothesiaEvent::ShowCourses);
+                return Some(exit_event(drill));
             }
         };
         let song = match lesson_song(&lesson.title, &notes, lesson.bpm, lesson.beats_per_bar) {
@@ -189,7 +240,7 @@ impl LessonScene {
             Err(e) => {
                 log::error!("Lesson '{}' cannot be rendered: {e}", lesson.id);
                 ctx.toast.show("This lesson cannot be played".to_string());
-                return Some(NeothesiaEvent::ShowCourses);
+                return Some(exit_event(drill));
             }
         };
         let (rh_track, lh_track) = lesson_tracks(&song);
@@ -210,13 +261,20 @@ impl LessonScene {
                 learn_mode: rung.learn_mode,
                 speed: rung.speed,
                 label,
-                song_key: format!("lesson:{}/{}", s.course.id, s.lesson_id),
+                song_key: match &s.drill {
+                    Some(d) => d.song_path.to_string_lossy().into_owned(),
+                    None => format!("lesson:{}/{}", s.course.id, s.lesson_id),
+                },
+                time_offset: s.drill.as_ref().map_or(0.0, |d| d.offset_secs),
             },
         })
     }
 
     /// Where "Next" leads: the practice queue, else the next unlocked lesson of the course.
     fn next_target(ctx: &MacroquadContext) -> Option<(String, String)> {
+        if ctx.lesson.as_ref().is_some_and(|s| s.drill.is_some()) {
+            return None;
+        }
         if let Some(first) = ctx.practice_queue.first() {
             return Some(first.clone());
         }
@@ -237,12 +295,12 @@ impl LessonScene {
                 }
                 NeothesiaEvent::StartLesson { course_id, lesson_id }
             }
-            None => NeothesiaEvent::ShowCourses,
+            None => exit_event(ctx.lesson.as_ref().is_some_and(|s| s.drill.is_some())),
         }
     }
 
     fn skip(ctx: &mut MacroquadContext) -> NeothesiaEvent {
-        if let Some(s) = ctx.lesson.as_ref() {
+        if let Some(s) = ctx.lesson.as_ref().filter(|s| s.drill.is_none()) {
             let repo = &ctx.song_library_db;
             let mut p = repo
                 .lesson_progress(&s.course.id)
@@ -262,9 +320,8 @@ impl LessonScene {
 impl PlyScene for LessonScene {
     fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
         if is_key_pressed(KeyCode::Escape) {
-            return Some(NeothesiaEvent::ShowCourses);
+            return Some(exit_event(ctx.lesson.as_ref().is_some_and(|s| s.drill.is_some())));
         }
-        let _ = ctx;
         self.pending.take()
     }
 
@@ -285,6 +342,7 @@ impl PlyScene for LessonScene {
             ),
             None => (String::new(), String::new(), None),
         };
+        let drill = s.drill.is_some();
         ui::title(&title, left, 90.0);
 
         match &self.phase {
@@ -298,10 +356,10 @@ impl PlyScene for LessonScene {
                 let start_label = if warning.is_some() { "Play anyway" } else { "Start" };
                 if ui::button(start_label, left, 300.0, 220.0, 56.0, true, input) {
                     self.pending = self.start_rung(ctx);
-                } else if ui::button("Skip", left + 240.0, 300.0, 140.0, 56.0, false, input) {
+                } else if !drill && ui::button("Skip", left + 240.0, 300.0, 140.0, 56.0, false, input) {
                     self.pending = Some(Self::skip(ctx));
-                } else if ui::button("Back", left + 400.0, 300.0, 140.0, 56.0, false, input) {
-                    self.pending = Some(NeothesiaEvent::ShowCourses);
+                } else if ui::button("Back", left + if drill { 240.0 } else { 400.0 }, 300.0, 140.0, 56.0, false, input) {
+                    self.pending = Some(exit_event(drill));
                 }
             }
             Phase::Between(text) => {
@@ -311,7 +369,7 @@ impl PlyScene for LessonScene {
                 if ui::button("Go", left, 260.0, 200.0, 56.0, true, input) {
                     self.pending = self.start_rung(ctx);
                 } else if ui::button("Back", left + 220.0, 260.0, 140.0, 56.0, false, input) {
-                    self.pending = Some(NeothesiaEvent::ShowCourses);
+                    self.pending = Some(exit_event(drill));
                 }
             }
             Phase::Offers(offers, text) => {
@@ -332,12 +390,12 @@ impl PlyScene for LessonScene {
                 }
             }
             Phase::Result { stars, accuracy } => {
-                ui::body(
-                    &format!("{}   {:.0} %", ui::stars_text(*stars), accuracy * 100.0),
-                    left,
-                    160.0,
-                    40.0,
-                );
+                let score = if drill {
+                    format!("{:.0} % \u{2014} every pass makes this passage easier", accuracy * 100.0)
+                } else {
+                    format!("{}   {:.0} %", ui::stars_text(*stars), accuracy * 100.0)
+                };
+                ui::body(&score, left, 160.0, 40.0);
                 let next = Self::next_target(ctx);
                 let mut y = 240.0;
                 if next.is_some() && ui::button("Next lesson", left, y, 220.0, 56.0, true, input) {
@@ -355,8 +413,9 @@ impl PlyScene for LessonScene {
                     }
                     self.pending = self.start_rung(ctx);
                 }
-                if ui::button("Back to course", left, y + 72.0, 220.0, 56.0, false, input) {
-                    self.pending = Some(NeothesiaEvent::ShowCourses);
+                let back = if drill { "Back to songs" } else { "Back to course" };
+                if ui::button(back, left, y + 72.0, 220.0, 56.0, false, input) {
+                    self.pending = Some(exit_event(drill));
                 }
             }
         }

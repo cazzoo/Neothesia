@@ -2,6 +2,7 @@
 
 //! Weakness coaching: run recording, bar map, technique tags and analysis.
 
+pub mod advice;
 pub mod analysis;
 pub mod bars;
 pub mod recorder;

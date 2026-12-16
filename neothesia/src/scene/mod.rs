@@ -1,3 +1,4 @@
+pub mod coach_panel;
 pub mod courses;
 pub mod focus;
 pub mod library;
