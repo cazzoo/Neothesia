@@ -8,13 +8,11 @@ use devices::{
     DeviceEvent, DeviceId, DeviceInfo, DeviceKind, DeviceManager, DeviceSettings, MidirBackend,
     PortBackend,
 };
-use lumi::{
-    DeviceCommand, DeviceMessage, HostMessage, LumiSession, SessionState, decode, encode,
-    serial_request,
-};
+use lumi::{DeviceMessage, LumiSession, SessionState, decode, serial_request};
 use midi_file::midly::MidiMessage;
 use std::{
     collections::VecDeque,
+    panic::{AssertUnwindSafe, catch_unwind},
     time::{Duration, Instant},
 };
 
@@ -36,6 +34,9 @@ pub trait ProbeIo {
     fn output_names(&mut self) -> Result<Vec<String>, String>;
     fn devices(&mut self) -> Vec<(DeviceInfo, DeviceSettings, bool)>;
     fn print(&mut self, line: &str);
+    /// Called after the final endAPIMode: give asynchronous MIDI sends time to leave the
+    /// process before it exits.
+    fn flush(&mut self) {}
 }
 
 /// Production I/O: midir through `DeviceManager` and the wall clock.
@@ -78,6 +79,12 @@ impl ProbeIo for RealIo {
     }
     fn print(&mut self, line: &str) {
         println!("{line}");
+    }
+    fn flush(&mut self) {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        // WinMM/CoreMIDI send SysEx asynchronously; exiting right away can drop it.
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 
@@ -169,6 +176,17 @@ impl<'a, I: ProbeIo> Probe<'a, I> {
     }
 
     fn record(&mut self, name: &'static str, status: Status, since: Instant, detail: String) {
+        let detail = if self.began {
+            let st = self.session.stats();
+            format!(
+                "{detail} [session {:?}, re-uploads {}, lost {}]",
+                self.session.state(),
+                st.reuploads,
+                st.lost_count
+            )
+        } else {
+            detail
+        };
         let st = Stage {
             name,
             status,
@@ -350,8 +368,8 @@ impl<'a, I: ProbeIo> Probe<'a, I> {
                 Status::Pass,
                 upload_start,
                 format!(
-                    "{} packets, {} retransmits",
-                    stats.packets_sent, stats.retransmits
+                    "{} packets, {} retransmits, {} re-uploads, lost {}x",
+                    stats.packets_sent, stats.retransmits, stats.reuploads, stats.lost_count
                 ),
             );
             self.now = at;
@@ -399,19 +417,35 @@ impl<'a, I: ProbeIo> Probe<'a, I> {
         // 4 (cont.): five seconds of pings
         if self.is_ready() {
             let before = self.session.stats().acks;
+            let (re0, lost0) = (
+                self.session.stats().reuploads,
+                self.session.stats().lost_count,
+            );
             let t = self.now;
-            self.pump_for(PING_WINDOW);
+            let end = self.now + PING_WINDOW;
+            let mut left_ready = false;
+            while self.now < end && self.aborted.is_none() {
+                self.pump();
+                left_ready |= *self.session.state() != SessionState::Ready;
+            }
             let got = self.session.stats().acks - before;
-            let status = if got >= 3 || self.aborted.is_some() && got > 0 {
-                Status::Pass
+            let churn = self.session.stats().reuploads - re0 + self.session.stats().lost_count
+                - lost0;
+            let (status, note) = if left_ready || churn > 0 {
+                (
+                    Status::Fail,
+                    "; the session left Ready during the window (re-upload or lost)",
+                )
+            } else if got >= 3 || self.aborted.is_some() && got > 0 {
+                (Status::Pass, "")
             } else {
-                Status::Fail
+                (Status::Fail, "")
             };
             self.record(
                 "API mode (5 s of pings)",
                 status,
                 t,
-                format!("{got} ACKs for about 12 pings"),
+                format!("{got} ACKs for about 12 pings{note}"),
             );
         } else {
             self.record(
@@ -473,14 +507,15 @@ impl<'a, I: ProbeIo> Probe<'a, I> {
                 t0,
                 format!("answered yes (note {n})"),
             ),
-            None => self.record(
-                "Light sweep",
-                Status::Skip,
-                t0,
-                self.aborted
-                    .clone()
-                    .unwrap_or_else(|| "no key pressed (lights not confirmed)".into()),
-            ),
+            None => match self.aborted.clone() {
+                Some(why) => self.record("Light sweep", Status::Skip, t0, why),
+                None => self.record(
+                    "Light sweep",
+                    Status::Fail,
+                    t0,
+                    "no confirmation: lights not seen? (no key pressed within 10 s)".into(),
+                ),
+            },
         }
     }
 
@@ -493,14 +528,13 @@ impl<'a, I: ProbeIo> Probe<'a, I> {
         let t0 = self.now;
         self.session.request_octave();
         self.pump_for(SETTLE);
-        let Some((cur, min, max)) = self.session.octave() else {
-            self.record(
-                NAME,
-                Status::Skip,
-                t0,
-                "the device did not report its octave".into(),
-            );
-            return "octave model: unknown (no octave report)".into();
+        let reported = self.session.octave();
+        let (cur, min, max) = reported.unwrap_or((0, -4, 5));
+        let assumed = if reported.is_none() {
+            self.say("Octave not reported by the device, assuming 0 (range -4..5).");
+            "; octave not reported, assumed 0 (range -4..5)"
+        } else {
+            ""
         };
         self.say(&format!(
             "Octave is {cur} (range {min}..{max}). {LOWEST_KEY_PROMPT}"
@@ -537,10 +571,10 @@ impl<'a, I: ProbeIo> Probe<'a, I> {
             ),
         };
         let line = format!(
-            "note {n1} at octave {cur}, note {n2} at octave {target}: {verdict}; octave restored to {cur}"
+            "note {n1} at octave {cur}, note {n2} at octave {target}: {verdict}; octave restored to {cur}{assumed}"
         );
         self.record(NAME, status, t0, line);
-        format!("octave model: {verdict}")
+        format!("octave model: {verdict}{assumed}")
     }
 
     fn finish(&mut self) {
@@ -549,14 +583,6 @@ impl<'a, I: ProbeIo> Probe<'a, I> {
         let mut sent = "not needed (API mode never began)".to_string();
         if self.began {
             match state {
-                SessionState::Lost => {
-                    // The session sends nothing once lost; end API mode by hand.
-                    let f = encode(0, &HostMessage::DeviceCommand(DeviceCommand::EndApiMode));
-                    sent = match self.io.send(&self.id, &f) {
-                        Ok(()) => "sent".into(),
-                        Err(e) => format!("could not be sent ({e})"),
-                    };
-                }
                 SessionState::Failed(_) => {
                     // The session already sent endAPIMode when it failed.
                     sent = "sent".into();
@@ -616,6 +642,17 @@ fn summary(
     ));
     for u in &p.undecoded {
         lines.push(format!("undecoded SysEx: {}", hex(u)));
+    }
+    {
+        let st = p.session.stats();
+        lines.push(format!(
+            "session: final state {:?}, re-uploads {}, lost {}, ACKs {}, aborted: {}",
+            p.session.state(),
+            st.reuploads,
+            st.lost_count,
+            st.acks,
+            p.aborted.as_deref().unwrap_or("no")
+        ));
     }
     for s in &p.stages {
         lines.push(s.line());
@@ -752,10 +789,28 @@ pub fn run_probe_with<I: ProbeIo>(io: &mut I) -> i32 {
         }
     }
 
-    p.connect();
-    p.sweep();
-    let octave_line = p.octave();
+    // A panic in a stage must still end API mode (the LUMI would stay in program mode).
+    let staged = catch_unwind(AssertUnwindSafe(|| {
+        p.connect();
+        p.sweep();
+        p.octave()
+    }));
+    let octave_line = match staged {
+        Ok(l) => l,
+        Err(_) => {
+            let now = p.now;
+            p.aborted.get_or_insert("the probe panicked".into());
+            p.record(
+                "Probe",
+                Status::Fail,
+                now,
+                "internal error (panic); ending API mode".into(),
+            );
+            "octave model: unknown (probe panicked)".into()
+        }
+    };
     p.finish();
+    p.io.flush();
     let extra = vec![
         format!("serial: {}", p.serial.as_deref().unwrap_or("not reported")),
         format!(
@@ -781,6 +836,8 @@ mod tests {
         out: Vec<String>,
         press_at: Option<Instant>,
         presses: bool,
+        panic_on: Option<&'static str>,
+        flushed: bool,
     }
 
     impl TestIo {
@@ -796,6 +853,8 @@ mod tests {
                 out: Vec::new(),
                 press_at: None,
                 presses,
+                panic_on: None,
+                flushed: false,
             }
         }
         fn text(&self) -> String {
@@ -837,7 +896,14 @@ mod tests {
         fn devices(&mut self) -> Vec<(DeviceInfo, DeviceSettings, bool)> {
             self.mgr.devices()
         }
+        fn flush(&mut self) {
+            self.flushed = true;
+        }
         fn print(&mut self, line: &str) {
+            if self.panic_on.is_some_and(|p| line.contains(p)) {
+                self.panic_on = None;
+                panic!("injected test panic");
+            }
             if line.contains("Press the LOWEST key") && self.presses {
                 self.press_at = Some(self.now + Duration::from_millis(200));
             }
@@ -866,6 +932,9 @@ mod tests {
         let t = io.text();
         assert_eq!(code, 0, "{t}");
         assert!(!t.contains("[FAIL]") && !t.contains("[SKIP]"), "{t}");
+        assert!(t.contains("re-uploads 0, lost 0"), "{t}");
+        assert!(t.contains("session: final state Ended, re-uploads 0"), "{t}");
+        assert!(io.flushed, "flush after final endAPIMode");
         for stage in [
             "Environment",
             "Ports",
@@ -896,15 +965,40 @@ mod tests {
     }
 
     #[test]
-    fn prompts_time_out_as_skip() {
+    fn prompt_timeouts_fail_sweep_and_skip_octave() {
         let mut io = TestIo::new(&["LUMI Keys BLOCK"], true, false);
         let code = run_probe_with(&mut io);
         let t = io.text();
-        assert_eq!(code, 0, "{t}");
-        assert!(t.contains("[SKIP] Light sweep"), "{t}");
-        assert!(t.contains("no key pressed"), "{t}");
+        assert_eq!(code, 1, "{t}");
+        assert!(t.contains("[FAIL] Light sweep"), "{t}");
+        assert!(t.contains("no confirmation: lights not seen?"), "{t}");
         assert!(t.contains("[SKIP] Octave"), "{t}");
         assert_eq!(ends(&io), 2);
+    }
+
+    #[test]
+    fn octave_runs_assuming_zero_when_unreported() {
+        let mut io = TestIo::new(&["LUMI Keys BLOCK"], true, true);
+        io.sim.as_mut().unwrap().report_octave = false;
+        let code = run_probe_with(&mut io);
+        let t = io.text();
+        assert_eq!(code, 0, "{t}");
+        assert!(t.contains("[PASS] Octave"), "{t}");
+        assert!(t.contains("octave not reported, assumed 0"), "{t}");
+        assert!(t.contains("NotesIncludeShift"), "{t}");
+        assert_eq!(io.sim.as_ref().unwrap().octave, 0, "octave restored");
+    }
+
+    #[test]
+    fn panic_in_a_stage_still_ends_api_mode() {
+        let mut io = TestIo::new(&["LUMI Keys BLOCK"], true, true);
+        io.panic_on = Some("Light sweep:");
+        let code = run_probe_with(&mut io);
+        let t = io.text();
+        assert_eq!(code, 1, "{t}");
+        assert!(t.contains("[FAIL] Probe"), "{t}");
+        assert_eq!(ends(&io), 2, "{t}");
+        assert!(io.flushed);
     }
 
     #[test]

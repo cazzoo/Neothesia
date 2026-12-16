@@ -32,6 +32,8 @@ pub struct SimDevice {
     /// Number of upcoming heap-packet ACKs to swallow.
     pub drop_data_acks: u32,
     pub octave: i32,
+    /// When false the device never sends config updates (octave unreported).
+    pub report_octave: bool,
     /// Delay of the topology/version reply.
     pub topology_delay: Duration,
     /// Everything the host sent (even while silent), with arrival time.
@@ -51,6 +53,7 @@ impl SimDevice {
             ack_delay: Duration::ZERO,
             drop_data_acks: 0,
             octave: 0,
+            report_octave: true,
             topology_delay: Duration::ZERO,
             log: Vec::new(),
             outbox: Vec::new(),
@@ -213,14 +216,16 @@ impl SimDevice {
                     self.outbox.push((now, fr));
                 }
             }
-            Rx::FactorySync | Rx::ConfigRequest(4) => {
+            Rx::FactorySync | Rx::ConfigRequest(4) if self.report_octave => {
                 let fr = self.config_update();
                 self.outbox.push((now, fr));
             }
             Rx::ConfigSet(4, v) => {
                 self.octave = v;
-                let fr = self.config_update();
-                self.outbox.push((now, fr));
+                if self.report_octave {
+                    let fr = self.config_update();
+                    self.outbox.push((now, fr));
+                }
             }
             _ => {}
         }
