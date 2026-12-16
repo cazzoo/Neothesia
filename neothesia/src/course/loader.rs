@@ -164,4 +164,52 @@ Course(
         assert_eq!(l.beats_per_bar, 4);
         assert!((l.goal - 0.8).abs() < 1e-6);
     }
+
+    #[test]
+    fn bundled_course_is_valid() {
+        use crate::course::model::TECHNIQUE_TAGS;
+        use crate::course::{lesson_song, lesson_notes, render_smf};
+        use std::collections::HashSet;
+
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/courses");
+        let courses = load_courses(&[dir]);
+        let course = courses
+            .iter()
+            .find(|c| c.id == "piano_from_zero")
+            .expect("Piano from zero course loads");
+
+        assert_eq!(course.units.len(), 8);
+        let mut ids = HashSet::new();
+        for (i, unit) in course.units.iter().enumerate() {
+            assert!(
+                (4..=6).contains(&unit.lessons.len()),
+                "unit {} has {} lessons",
+                unit.id,
+                unit.lessons.len()
+            );
+            assert!(ids.insert(unit.id.clone()), "duplicate id {}", unit.id);
+            for l in &unit.lessons {
+                assert!(ids.insert(l.id.clone()), "duplicate id {}", l.id);
+                let notes = lesson_notes(l).unwrap_or_else(|e| panic!("{}: {e}", l.id));
+                assert!(!notes.is_empty(), "{} has no notes", l.id);
+                assert!(!render_smf(&notes, l.bpm, l.beats_per_bar).is_empty());
+                lesson_song(&l.id, &notes, l.bpm, l.beats_per_bar)
+                    .unwrap_or_else(|e| panic!("{}: {e}", l.id));
+                assert!(
+                    !l.tags.is_empty() && l.tags.iter().all(|t| TECHNIQUE_TAGS.contains(&t.as_str())),
+                    "{} tags {:?}",
+                    l.id,
+                    l.tags
+                );
+                assert!((50.0..=110.0).contains(&l.bpm), "{} bpm {}", l.id, l.bpm);
+                assert!(!l.instruction.trim().is_empty() && !l.title.trim().is_empty());
+                if i == 5 {
+                    assert!(l.tags.iter().any(|t| t == "chord"), "{} needs chord tag", l.id);
+                }
+            }
+        }
+        // Unit 1 starts slow, unit 8 reaches the 90-100 range.
+        assert!(course.units[0].lessons.iter().all(|l| l.bpm <= 62.0));
+        assert!(course.units[7].lessons.iter().any(|l| l.bpm >= 90.0));
+    }
 }

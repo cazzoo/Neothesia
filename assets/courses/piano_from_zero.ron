@@ -1,0 +1,315 @@
+#![enable(implicit_some)]
+// Piano from zero: a beginner course. All tunes are public domain.
+Course(
+    id: "piano_from_zero",
+    title: "Piano from zero",
+    description: "Never touched a piano? Start here. Find middle C, learn both hands, play scales and chords, then play your first songs.",
+    units: [
+        Unit(
+            id: "u1_middle_c",
+            title: "Middle C and finger numbers",
+            lessons: [
+                Lesson(
+                    id: "u1_l1", title: "Find middle C",
+                    instruction: "Right hand, thumb on middle C. Play it slowly.",
+                    hands: Right, bpm: 60.0, tags: ["right_hand", "repeated_notes"],
+                    source: Melody(right: "C4/2 C4/2 C4/2 C4/2 C4/1"),
+                ),
+                Lesson(
+                    id: "u1_l2", title: "Fingers 1, 2, 3",
+                    instruction: "Right hand, thumb on middle C. Play C, D, E and back.",
+                    hands: Right, bpm: 60.0, tags: ["right_hand"],
+                    source: Melody(right: "C4/4 D4/4 E4/4 r/4 E4/4 D4/4 C4/2"),
+                ),
+                Lesson(
+                    id: "u1_l3", title: "Left hand middle C",
+                    instruction: "Left hand, thumb on middle C. Play C, B, A and back.",
+                    hands: Left, bpm: 60.0, tags: ["left_hand"],
+                    source: Melody(right: "", left: "C4/4 B3/4 A3/4 r/4 A3/4 B3/4 C4/2"),
+                ),
+                Lesson(
+                    id: "u1_l4", title: "Left hand fingers 1 to 5",
+                    instruction: "Left hand, thumb on middle C. Walk down with each finger, then back up.",
+                    hands: Left, bpm: 60.0, tags: ["left_hand"],
+                    source: Melody(right: "", left: "C4/4 B3/4 A3/4 G3/4 F3/4 G3/4 A3/4 B3/4 C4/1"),
+                ),
+                Lesson(
+                    id: "u1_l5", title: "Take turns",
+                    instruction: "Right hand plays first, then left hand answers. Both thumbs on middle C.",
+                    hands: Both, bpm: 60.0, tags: ["right_hand", "left_hand"],
+                    source: Melody(
+                        right: "C4/4 D4/4 E4/4 r/4 r/1 C4/4 D4/4 E4/4 r/4 r/1",
+                        left: "r/1 C4/4 B3/4 A3/4 r/4 r/1 C4/4 B3/4 A3/4 r/4",
+                    ),
+                ),
+            ],
+        ),
+        Unit(
+            id: "u2_five_finger_c",
+            title: "Five-finger C position",
+            lessons: [
+                Lesson(
+                    id: "u2_l1", title: "Up the five notes",
+                    instruction: "Right hand, thumb on middle C, one finger on each key: C D E F G.",
+                    hands: Right, bpm: 62.0, tags: ["right_hand"],
+                    source: FiveFinger(tonic: "C4", pattern: [1, 2, 3, 4, 5], hands: Right, value: 4, repeats: 2),
+                ),
+                Lesson(
+                    id: "u2_l2", title: "Up and down",
+                    instruction: "Right hand, go up to finger 5 and come back down.",
+                    hands: Right, bpm: 62.0, tags: ["right_hand"],
+                    source: FiveFinger(tonic: "C4", pattern: [1, 2, 3, 4, 5, 4, 3, 2, 1], hands: Right, value: 4, repeats: 2),
+                ),
+                Lesson(
+                    id: "u2_l3", title: "Skipping a finger",
+                    instruction: "Right hand, play 1-3, 2-4, 3-5 in pairs.",
+                    hands: Right, bpm: 64.0, tags: ["right_hand"],
+                    source: FiveFinger(tonic: "C4", pattern: [1, 3, 2, 4, 3, 5, 4, 2, 1], hands: Right, value: 4, repeats: 2),
+                ),
+                Lesson(
+                    id: "u2_l4", title: "Left hand five notes",
+                    instruction: "Left hand, little finger on low C. Play up and down.",
+                    hands: Left, bpm: 64.0, tags: ["left_hand"],
+                    source: FiveFinger(tonic: "C3", pattern: [1, 2, 3, 4, 5, 4, 3, 2, 1], hands: Left, value: 4, repeats: 2),
+                ),
+                Lesson(
+                    id: "u2_l5", title: "Mary Had a Little Lamb",
+                    instruction: "Right hand, thumb on middle C. Your first tune.",
+                    hands: Right, bpm: 66.0, tags: ["right_hand", "repeated_notes"],
+                    source: Melody(right: "E4/4 D4/4 C4/4 D4/4 E4/4 E4/4 E4/2 D4/4 D4/4 D4/2 E4/4 G4/4 G4/2 E4/4 D4/4 C4/4 D4/4 E4/4 E4/4 E4/4 E4/4 D4/4 D4/4 E4/4 D4/4 C4/1"),
+                ),
+            ],
+        ),
+        Unit(
+            id: "u3_rhythm",
+            title: "Rhythm basics",
+            lessons: [
+                Lesson(
+                    id: "u3_l1", title: "Whole and half notes",
+                    instruction: "Right hand, play on the beat. Hold long notes for their full length.",
+                    hands: Right, bpm: 66.0, tags: ["right_hand", "repeated_notes"],
+                    source: Rhythm(pitch: "C4", pattern: "1 2 2 1", repeats: 1),
+                ),
+                Lesson(
+                    id: "u3_l2", title: "Steady quarter notes",
+                    instruction: "Right hand, count 1 2 3 4 and play on every count.",
+                    hands: Right, bpm: 66.0, tags: ["right_hand", "repeated_notes"],
+                    source: Rhythm(pitch: "E4", pattern: "4 4 4 4 4 4 2 1", repeats: 1),
+                ),
+                Lesson(
+                    id: "u3_l3", title: "Resting",
+                    instruction: "Right hand, stay quiet on the rests but keep counting.",
+                    hands: Right, bpm: 68.0, tags: ["right_hand", "repeated_notes"],
+                    source: Rhythm(pitch: "D4", pattern: "4 4 2 r4 4 2 4 r4 2 1", repeats: 1),
+                ),
+                Lesson(
+                    id: "u3_l4", title: "Long dotted notes",
+                    instruction: "Right hand, a dotted half note lasts three beats.",
+                    hands: Right, bpm: 68.0, tags: ["right_hand"],
+                    source: Rhythm(pitch: "G4", pattern: "2. 4 2. 4 2 2 1", repeats: 1),
+                ),
+                Lesson(
+                    id: "u3_l5", title: "Two short notes",
+                    instruction: "Right hand, two eighth notes fit in one beat. Play them evenly.",
+                    hands: Right, bpm: 70.0, tags: ["right_hand", "repeated_notes"],
+                    source: Rhythm(pitch: "C4", pattern: "4 8 8 4 8 8 4 4 2 8 8 8 8 2", repeats: 1),
+                ),
+            ],
+        ),
+        Unit(
+            id: "u4_hands_together",
+            title: "Left hand and hands together",
+            lessons: [
+                Lesson(
+                    id: "u4_l1", title: "Left hand bass notes",
+                    instruction: "Left hand, play low C and low G. Move your whole hand.",
+                    hands: Left, bpm: 70.0, tags: ["left_hand"],
+                    source: Melody(right: "", left: "C3/2 G2/2 C3/2 G2/2 C3/2 G2/2 C3/1"),
+                ),
+                Lesson(
+                    id: "u4_l2", title: "Same notes, both hands",
+                    instruction: "Right thumb on middle C, left little finger on the C below. Play together.",
+                    hands: Both, bpm: 70.0, tags: ["hands_together", "right_hand", "left_hand"],
+                    source: FiveFinger(tonic: "C4", pattern: [1, 2, 3, 4, 5, 4, 3, 2, 1], hands: Both, value: 4, repeats: 1),
+                ),
+                Lesson(
+                    id: "u4_l3", title: "Tune with a bass note",
+                    instruction: "Right hand plays the tune. Left hand holds a low C for each bar.",
+                    hands: Both, bpm: 72.0, tags: ["hands_together", "right_hand", "left_hand"],
+                    source: Melody(
+                        right: "E4/4 D4/4 C4/4 D4/4 E4/4 E4/4 E4/2 D4/4 D4/4 D4/2 E4/4 G4/4 G4/2",
+                        left: "C3/1 C3/1 G2/1 C3/1",
+                    ),
+                ),
+                Lesson(
+                    id: "u4_l4", title: "Moving apart",
+                    instruction: "Right hand goes up while the left hand goes down.",
+                    hands: Both, bpm: 74.0, tags: ["hands_together", "right_hand", "left_hand"],
+                    source: Melody(
+                        right: "C4/4 D4/4 E4/4 F4/4 G4/2 G4/2 F4/4 E4/4 D4/4 C4/4",
+                        left: "C3/4 B2/4 A2/4 G2/4 F2/2 F2/2 G2/4 A2/4 B2/4 C3/4",
+                    ),
+                ),
+                Lesson(
+                    id: "u4_l5", title: "Tune and bass together",
+                    instruction: "Right hand plays the tune, left hand plays the low notes. Keep a steady beat.",
+                    hands: Both, bpm: 76.0, tags: ["hands_together", "right_hand", "left_hand"],
+                    source: Melody(
+                        right: "E4/2 D4/2 C4/1 E4/2 G4/2 E4/1 D4/2 E4/2 C4/1",
+                        left: "C3/2 G2/2 C3/1 C3/2 G2/2 C3/1 G2/2 G2/2 C3/1",
+                    ),
+                ),
+            ],
+        ),
+        Unit(
+            id: "u5_c_major_scale",
+            title: "C major scale",
+            lessons: [
+                Lesson(
+                    id: "u5_l1", title: "Scale going up",
+                    instruction: "Right hand, play C to C. After finger 3, tuck your thumb under to F.",
+                    hands: Right, bpm: 72.0, tags: ["right_hand"],
+                    source: Melody(right: "C4/4 D4/4 E4/4 F4/4 G4/4 A4/4 B4/4 C5/2"),
+                ),
+                Lesson(
+                    id: "u5_l2", title: "Scale up and down",
+                    instruction: "Right hand, play the full scale up and back down. Keep it smooth.",
+                    hands: Right, bpm: 72.0, tags: ["right_hand"],
+                    source: Scale(tonic: "C4", octaves: 1, hands: Right, value: 4),
+                ),
+                Lesson(
+                    id: "u5_l3", title: "Left hand scale",
+                    instruction: "Left hand, little finger on low C. Cross finger 3 over the thumb.",
+                    hands: Left, bpm: 74.0, tags: ["left_hand"],
+                    source: Scale(tonic: "C3", octaves: 1, hands: Left, value: 4),
+                ),
+                Lesson(
+                    id: "u5_l4", title: "Scale with both hands",
+                    instruction: "Both hands play the scale an octave apart.",
+                    hands: Both, bpm: 76.0, tags: ["hands_together", "right_hand", "left_hand"],
+                    source: Scale(tonic: "C4", octaves: 1, hands: Both, value: 4),
+                ),
+                Lesson(
+                    id: "u5_l5", title: "Two octaves",
+                    instruction: "Right hand, play the scale across two octaves with even eighth notes.",
+                    hands: Right, bpm: 76.0, tags: ["right_hand"],
+                    source: Scale(tonic: "C4", octaves: 2, hands: Right, value: 8),
+                ),
+            ],
+        ),
+        Unit(
+            id: "u6_chords",
+            title: "Basic chords",
+            lessons: [
+                Lesson(
+                    id: "u6_l1", title: "The C chord",
+                    instruction: "Right hand, press C, E and G together with fingers 1, 3 and 5.",
+                    hands: Right, bpm: 70.0, tags: ["chord", "right_hand"],
+                    source: Chords(key: "C", progression: ["I"], hand: Right, value: 2, repeats: 6),
+                ),
+                Lesson(
+                    id: "u6_l2", title: "The F chord",
+                    instruction: "Right hand, move to F, A and C and back to the C chord.",
+                    hands: Right, bpm: 72.0, tags: ["chord", "right_hand"],
+                    source: Chords(key: "C", progression: ["I", "IV", "I", "IV"], hand: Right, value: 1, repeats: 2),
+                ),
+                Lesson(
+                    id: "u6_l3", title: "The G chord",
+                    instruction: "Right hand, move to G, B and D and back to the C chord.",
+                    hands: Right, bpm: 72.0, tags: ["chord", "right_hand"],
+                    source: Chords(key: "C", progression: ["I", "V", "I", "V"], hand: Right, value: 1, repeats: 2),
+                ),
+                Lesson(
+                    id: "u6_l4", title: "C, F, G, C",
+                    instruction: "Right hand, play the chord pattern used in thousands of songs.",
+                    hands: Right, bpm: 76.0, tags: ["chord", "right_hand"],
+                    source: Chords(key: "C", progression: ["I", "IV", "V", "I"], hand: Right, value: 1, repeats: 2),
+                ),
+                Lesson(
+                    id: "u6_l5", title: "Chords in the left hand",
+                    instruction: "Left hand, play the same chords low on the keyboard.",
+                    hands: Left, bpm: 78.0, tags: ["chord", "left_hand"],
+                    source: Chords(key: "C", progression: ["I", "IV", "V", "I"], hand: Left, value: 1, repeats: 2),
+                ),
+            ],
+        ),
+        Unit(
+            id: "u7_g_position",
+            title: "G position",
+            lessons: [
+                Lesson(
+                    id: "u7_l1", title: "Five notes from G",
+                    instruction: "Right hand, thumb on the G above middle C. Play G A B C D.",
+                    hands: Right, bpm: 80.0, tags: ["right_hand"],
+                    source: FiveFinger(tonic: "G4", pattern: [1, 2, 3, 4, 5, 4, 3, 2, 1], hands: Right, value: 4, repeats: 2),
+                ),
+                Lesson(
+                    id: "u7_l2", title: "Meet F sharp",
+                    instruction: "Right hand, find F sharp: the black key just left of G.",
+                    hands: Right, bpm: 80.0, tags: ["right_hand", "black_keys"],
+                    source: Melody(right: "D5/4 E5/4 F#5/4 G5/4 F#5/4 E5/4 D5/2 D5/4 E5/4 F#5/4 G5/4 F#5/4 E5/4 D5/2"),
+                ),
+                Lesson(
+                    id: "u7_l3", title: "G major scale",
+                    instruction: "Right hand, play the G scale. The only black key is F sharp.",
+                    hands: Right, bpm: 82.0, tags: ["right_hand", "black_keys"],
+                    source: Scale(tonic: "G4", octaves: 1, hands: Right, value: 4),
+                ),
+                Lesson(
+                    id: "u7_l4", title: "G position, both hands",
+                    instruction: "Both hands play the G notes an octave apart.",
+                    hands: Both, bpm: 84.0, tags: ["hands_together", "right_hand", "left_hand"],
+                    source: FiveFinger(tonic: "G4", pattern: [1, 2, 3, 4, 5, 4, 3, 2, 1], hands: Both, value: 4, repeats: 1),
+                ),
+                Lesson(
+                    id: "u7_l5", title: "G chords",
+                    instruction: "Both hands play the G, C and D chords together.",
+                    hands: Both, bpm: 86.0, tags: ["chord", "hands_together", "black_keys"],
+                    source: Chords(key: "G", progression: ["I", "IV", "V", "I"], hand: Both, value: 1, repeats: 1),
+                ),
+            ],
+        ),
+        Unit(
+            id: "u8_first_songs",
+            title: "First songs",
+            lessons: [
+                Lesson(
+                    id: "u8_l1", title: "Twinkle, Twinkle, Little Star",
+                    instruction: "Right hand, thumb on middle C. Watch the repeated notes.",
+                    hands: Right, bpm: 84.0, tags: ["right_hand", "repeated_notes"],
+                    source: Melody(right: "C4/4 C4/4 G4/4 G4/4 A4/4 A4/4 G4/2 F4/4 F4/4 E4/4 E4/4 D4/4 D4/4 C4/2 G4/4 G4/4 F4/4 F4/4 E4/4 E4/4 D4/2 G4/4 G4/4 F4/4 F4/4 E4/4 E4/4 D4/2 C4/4 C4/4 G4/4 G4/4 A4/4 A4/4 G4/2 F4/4 F4/4 E4/4 E4/4 D4/4 D4/4 C4/2"),
+                ),
+                Lesson(
+                    id: "u8_l2", title: "Au clair de la lune",
+                    instruction: "Right hand, start on middle C. A gentle French tune.",
+                    hands: Right, bpm: 88.0, tags: ["right_hand", "repeated_notes"],
+                    source: Melody(right: "C4/4 C4/4 C4/4 D4/4 E4/2 D4/2 C4/4 E4/4 D4/4 D4/4 C4/1 C4/4 C4/4 C4/4 D4/4 E4/2 D4/2 C4/4 E4/4 D4/4 D4/4 C4/1 D4/4 D4/4 D4/4 D4/4 A3/2 A3/2 D4/4 C4/4 B3/4 A3/4 G3/1 C4/4 C4/4 C4/4 D4/4 E4/2 D4/2 C4/4 E4/4 D4/4 D4/4 C4/1"),
+                ),
+                Lesson(
+                    id: "u8_l3", title: "Frere Jacques",
+                    instruction: "Right hand, start on middle C. Each line is played twice.",
+                    hands: Right, bpm: 92.0, tags: ["right_hand"],
+                    source: Melody(right: "C4/4 D4/4 E4/4 C4/4 C4/4 D4/4 E4/4 C4/4 E4/4 F4/4 G4/2 E4/4 F4/4 G4/2 G4/8 A4/8 G4/8 F4/8 E4/4 C4/4 G4/8 A4/8 G4/8 F4/8 E4/4 C4/4 C4/4 G3/4 C4/2 C4/4 G3/4 C4/2"),
+                ),
+                Lesson(
+                    id: "u8_l4", title: "Ode to Joy",
+                    instruction: "Right hand plays Beethoven's tune. Left hand plays the bass.",
+                    hands: Both, bpm: 96.0, tags: ["hands_together", "right_hand", "left_hand"],
+                    source: Melody(
+                        right: "E4/4 E4/4 F4/4 G4/4 G4/4 F4/4 E4/4 D4/4 C4/4 C4/4 D4/4 E4/4 E4/4. D4/8 D4/2 E4/4 E4/4 F4/4 G4/4 G4/4 F4/4 E4/4 D4/4 C4/4 C4/4 D4/4 E4/4 D4/4. C4/8 C4/2",
+                        left: "C3/1 G2/1 C3/1 G2/1 C3/1 G2/1 C3/1 G2/2 C3/2",
+                    ),
+                ),
+                Lesson(
+                    id: "u8_l5", title: "Minuet in G",
+                    instruction: "Both hands, three beats in every bar. A simple version of Petzold's minuet.",
+                    hands: Both, beats_per_bar: 3, bpm: 100.0, tags: ["hands_together", "black_keys", "right_hand", "left_hand"],
+                    source: Melody(
+                        right: "D5/4 G4/8 A4/8 B4/8 C5/8 D5/4 G4/4 G4/4 E5/4 C5/8 D5/8 E5/8 F#5/8 G5/4 G4/4 G4/4 C5/4 D5/8 C5/8 B4/8 A4/8 B4/4 C5/8 B4/8 A4/8 G4/8 A4/4 B4/8 A4/8 G4/8 F#4/8 G4/2.",
+                        left: "G3/2. G3/2. C4/2. G3/2. A3/2. G3/2. D4/2. G3/2.",
+                    ),
+                ),
+            ],
+        ),
+    ],
+)
