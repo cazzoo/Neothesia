@@ -7,6 +7,7 @@ mod midi_input_macroquad;
 mod common;
 mod context_macroquad;
 mod output_manager;
+mod sound;
 mod scene;
 mod song;
 mod song_library;
