@@ -5,6 +5,8 @@ mod lights;
 mod octave;
 pub mod panic_hook;
 
-pub use driver::{excuse_out_of_range, DriverSettings, LumiDriver, SongView};
+pub use driver::{
+    clamp_speed, excuse_out_of_range, notes_to_real_time, DriverSettings, LumiDriver, SongView,
+};
 pub use lights::{key_for_note, light_frame, LightInputs, OctaveModel, UpcomingNote};
 pub use octave::OctavePlanner;

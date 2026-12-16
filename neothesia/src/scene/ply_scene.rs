@@ -392,6 +392,9 @@ impl TopBarButton {
 }
 
 /// PLY Playing Scene — full Macroquad top bar with playback controls
+/// How long a LUMI key flashes after a press, in real seconds.
+const LUMI_FLASH_SECS: f32 = 0.15;
+
 pub struct PlyPlayingScene {
     song: Song,
     paused: bool,
@@ -489,32 +492,33 @@ impl PlyPlayingScene {
         }
     }
 
-    /// A note with no key on the LUMI cannot be played there; it is not held against the player.
-    fn lumi_excused(&self, note: u8) -> bool {
-        self.lumi_excuse_range
-            .is_some_and(|(lo, hi)| note < lo || note > hi)
+    /// Song time on the LUMI driver's clock: real seconds at the current speed.
+    fn lumi_clock(&self) -> f32 {
+        self.playback_time / crate::lumi_driver::clamp_speed(self.speed_multiplier)
     }
 
     /// Hand the driver this frame's song state and refresh the overlay.
     fn feed_lumi(&mut self, ctx: &mut MacroquadContext) {
         self.lumi_excuse_range = if ctx.lumi_excuse { ctx.lumi.range() } else { None };
         self.lumi_overlay = (ctx.lumi.range(), ctx.lumi.pending_shift(), ctx.lumi.out_of_range_hint());
+        let now = self.lumi_clock();
+        self.lumi_flashes.retain(|f| f.2 > now);
         if !ctx.lumi.is_driving() {
             return;
         }
-        let now = self.playback_time;
-        self.lumi_flashes.retain(|f| f.2 > now);
+        // The driver works in real seconds: lead, windows and gaps are "at current speed".
+        let speed = crate::lumi_driver::clamp_speed(self.speed_multiplier);
         let lead = ctx.lumi.lead();
         let window = lead.max(4.0);
         let notes = self
             .waterfall
             .as_ref()
-            .map(|w| w.lumi_notes(now, now + window))
+            .map(|w| w.lumi_notes(self.playback_time, self.playback_time + window * speed))
             .unwrap_or_default();
         ctx.lumi_view = Some(crate::lumi_driver::SongView {
             now,
             lead,
-            notes,
+            notes: crate::lumi_driver::notes_to_real_time(notes, speed),
             waiting: self.waiting_for_notes.iter().copied().collect(),
             flashes: self.lumi_flashes.clone(),
         });
@@ -833,19 +837,14 @@ impl PlyPlayingScene {
     }
 
     fn process_note_hit(&mut self, pressed_note: u8) {
-        use std::time::Duration;
-
         self.waiting_for_notes.remove(&pressed_note);
 
-        let now = self.playback_time;
+        // Key lights flash for 150 ms of real time: green for a hit, red for a key that
+        // matches no song note.
+        let until = self.lumi_clock() + LUMI_FLASH_SECS;
         if let Some(delta) = self.find_matching_note(pressed_note) {
             let quality = TimingQuality::from_delta(delta);
-            self.lumi_flashes
-                .push((pressed_note, quality != TimingQuality::Miss, now + 0.25));
-            if quality == TimingQuality::Miss && self.lumi_excused(pressed_note) {
-                // Out of the LUMI's range: not counted as a miss.
-                return;
-            }
+            self.lumi_flashes.push((pressed_note, quality != TimingQuality::Miss, until));
             let (_, milestone) = self.live_score.on_note_hit(quality);
             self.last_timing_quality = Some(quality);
 
@@ -872,6 +871,8 @@ impl PlyPlayingScene {
                     _ => {}
                 }
             }
+        } else {
+            self.lumi_flashes.push((pressed_note, false, until));
         }
     }
 

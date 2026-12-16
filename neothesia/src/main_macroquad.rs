@@ -26,6 +26,13 @@ struct MacroquadNeothesia {
     context: MacroquadContext,
     current_scene: Box<dyn PlyScene>,
     event_queue: Vec<NeothesiaEvent>,
+    /// Set by the `Exit` event (menu Exit button, Esc); the main loop then shuts down.
+    exit_requested: bool,
+}
+
+/// The app quits when a scene asked for it or the window was closed.
+fn should_exit(exit_requested: bool, window_quit_requested: bool) -> bool {
+    exit_requested || window_quit_requested
 }
 
 impl MacroquadNeothesia {
@@ -41,6 +48,7 @@ impl MacroquadNeothesia {
             context,
             current_scene,
             event_queue: Vec::new(),
+            exit_requested: false,
         }
     }
 
@@ -225,7 +233,7 @@ impl MacroquadNeothesia {
                 self.current_scene.handle_midi_event(channel, &message);
             }
             NeothesiaEvent::Exit => {
-                // Will be handled in main loop
+                self.exit_requested = true;
             }
         }
     }
@@ -254,9 +262,11 @@ pub async fn main() {
     // Initialize custom fonts for Sonic Obsidian design
     crate::scene::ply_fonts::init_fonts().await;
 
+    // Window close must not kill the process before `app.shutdown()` ends LUMI API mode.
+    prevent_quit();
+
     let mut app = MacroquadNeothesia::new();
     let mut last_frame_time = std::time::Instant::now();
-    let mut should_exit = false;
     let mut frame_count: u32 = 0;
 
     loop {
@@ -279,12 +289,9 @@ pub async fn main() {
             );
         }
 
-        // Check for exit event in queue
-        if app.event_queue.iter().any(|e| matches!(e, NeothesiaEvent::Exit)) {
-            should_exit = true;
-        }
-
-        if should_exit {
+        // `Exit` is handled inside `update` (it sets `exit_requested`); a window close
+        // is held back by `prevent_quit` so the LUMI can be released before we leave.
+        if should_exit(app.exit_requested, is_quit_requested()) {
             break;
         }
 
@@ -299,4 +306,16 @@ pub async fn main() {
     }
 
     app.shutdown();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_exit;
+
+    #[test]
+    fn exits_on_scene_request_or_window_close() {
+        assert!(!should_exit(false, false));
+        assert!(should_exit(true, false), "menu Exit / Esc");
+        assert!(should_exit(false, true), "window close");
+    }
 }

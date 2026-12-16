@@ -1421,12 +1421,13 @@ impl PianoKeyboardRenderer {
         draw_rectangle(x1 - t, y0, t, y1 - y0, accent);
 
         if let Some(dir) = shift {
-            let text = if dir > 0 { "LUMI \u{2191} octave" } else { "LUMI \u{2193} octave" };
+            // ASCII only: the default macroquad font has no arrow glyphs.
+            let text = if dir > 0 { "LUMI octave UP" } else { "LUMI octave DOWN" };
             let size = 22.0;
-            let w = measure_text(text, None, size as u16, 1.0).width;
+            let w = measure_text(text, crate::scene::ply_fonts::body_font(), size as u16, 1.0).width;
             let cx = (x0 + x1) / 2.0 - w / 2.0;
             draw_rectangle(cx - 8.0, y0 - 34.0, w + 16.0, 28.0, Color::new(0.1, 0.1, 0.12, 0.85));
-            draw_text(text, cx, y0 - 13.0, size, accent);
+            crate::scene::ply_fonts::draw_body(text, cx, y0 - 13.0, size, accent);
         }
         if let Some(dir) = hint {
             let my = (y0 + y1) / 2.0;

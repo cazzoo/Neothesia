@@ -491,10 +491,9 @@ impl LumiDriver {
             if !self.song_active && matches!(session.state(), SessionState::Ended | SessionState::Failed(_)) && out.is_empty() {
                 // endAPIMode (if any) has been flushed; release the session.
                 // The program renderer forces the menu brightness to 100 on init: put the user's back.
-                if matches!(session.state(), SessionState::Ended) {
-                    if let Some(b) = self.configs.get(&id).and_then(|c| c.light_brightness) {
-                        flushed.push((id.clone(), factory_brightness(b)));
-                    }
+                let brightness = self.configs.get(&id).and_then(|c| c.light_brightness);
+                if let (SessionState::Ended, Some(b)) = (session.state(), brightness) {
+                    flushed.push((id.clone(), factory_brightness(b)));
                 }
                 self.session = None;
                 self.active = None;
@@ -504,6 +503,21 @@ impl LumiDriver {
         flushed.extend(out.into_iter().map(|m| (id.clone(), m)));
         flushed
     }
+}
+
+/// Playback speed as used to turn song seconds into real seconds (never 0).
+pub fn clamp_speed(speed: f32) -> f32 {
+    speed.max(0.05)
+}
+
+/// Notes in song seconds to the driver's clock, which runs in real seconds
+/// (so lead, windows, gaps and banners are "at current speed").
+pub fn notes_to_real_time(notes: Vec<UpcomingNote>, speed: f32) -> Vec<UpcomingNote> {
+    let speed = clamp_speed(speed);
+    notes
+        .into_iter()
+        .map(|n| UpcomingNote { start: n.start / speed, end: n.end / speed, ..n })
+        .collect()
 }
 
 /// Lowest MIDI note of the LUMI's keys at `octave`.
@@ -858,6 +872,16 @@ mod tests {
         assert!((4..=6).contains(&polls), "{polls} polls in 5 s");
         assert_eq!(h.driver.current_octave(), 2);
         assert_eq!(h.driver.range(), Some((72, 95)));
+    }
+
+    #[test]
+    fn song_time_scales_to_real_time() {
+        let n = vec![UpcomingNote { note: 60, start: 2.0, end: 3.0, colour: [1; 3] }];
+        let half = notes_to_real_time(n.clone(), 0.5);
+        assert_eq!((half[0].start, half[0].end), (4.0, 6.0));
+        let dbl = notes_to_real_time(n.clone(), 2.0);
+        assert_eq!((dbl[0].start, dbl[0].end), (1.0, 1.5));
+        assert!(notes_to_real_time(n, 0.0)[0].start.is_finite());
     }
 
     #[test]
