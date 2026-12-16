@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +24,8 @@ pub struct Model {
     pub song_library: SongLibraryConfig,
     #[serde(default)]
     pub piano_theme: PianoThemeConfig,
+    #[serde(default)]
+    pub sound: Option<SoundConfigV1>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -167,7 +170,8 @@ impl Default for SynthConfigV2 {
             audio_gain: default_audio_gain(),
             playback_gain: default_playback_gain(),
             keyboard_gain: default_keyboard_gain(),
-            velocity_enabled: false,
+            // New installs start with Touch Normal.
+            velocity_enabled: true,
             velocity_min: default_velocity_min(),
             velocity_max: default_velocity_max(),
             pressure_sensitivity: default_pressure_sensitivity(),
@@ -188,6 +192,13 @@ impl Default for SynthConfig {
 }
 
 impl SynthConfig {
+    pub fn velocity_enabled(&self) -> bool {
+        match self {
+            SynthConfig::V1(_) => false,
+            SynthConfig::V2(v2) => v2.velocity_enabled,
+        }
+    }
+
     pub fn soundfont_path(&self) -> Option<&PathBuf> {
         match self {
             SynthConfig::V1(v1) => v1.soundfont_path.as_ref(),
@@ -801,5 +812,124 @@ impl PianoThemeConfig {
         match self {
             PianoThemeConfig::V1(v1) => v1.theme_name = name,
         }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RoomV1 {
+    Dry,
+    #[default]
+    SmallRoom,
+    Hall,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TouchV1 {
+    Soft,
+    #[default]
+    Normal,
+    Hard,
+    Fixed,
+}
+
+pub const A4_MIN_HZ: f32 = 430.0;
+pub const A4_MAX_HZ: f32 = 450.0;
+pub const TRIM_MIN_DB: f32 = -12.0;
+pub const TRIM_MAX_DB: f32 = 6.0;
+
+fn default_a4_hz() -> f32 {
+    440.0
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct ToneV1 {
+    #[serde(default)]
+    pub room: RoomV1,
+    #[serde(default)]
+    pub touch: TouchV1,
+    #[serde(default = "default_a4_hz")]
+    pub a4_hz: f32,
+    #[serde(default)]
+    pub trim_db: f32,
+}
+
+impl Default for ToneV1 {
+    fn default() -> Self {
+        Self {
+            room: RoomV1::default(),
+            touch: TouchV1::default(),
+            a4_hz: default_a4_hz(),
+            trim_db: 0.0,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct BankSelectionV1 {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub bank: u16,
+    #[serde(default)]
+    pub program: u16,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct SoundConfigV1 {
+    #[serde(default)]
+    pub selection: Option<BankSelectionV1>,
+    /// Keyed by full bank path string.
+    #[serde(default)]
+    pub tones: BTreeMap<String, ToneV1>,
+    #[serde(default)]
+    pub show_all_instruments: bool,
+}
+
+pub fn tone_key(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+impl SoundConfigV1 {
+    /// Builds the initial sound settings from the legacy synth section.
+    pub fn migrate_from(synth: &SynthConfig) -> Self {
+        let mut out = Self::default();
+        if let Some(path) = synth.soundfont_path() {
+            out.selection = Some(BankSelectionV1 {
+                path: path.clone(),
+                bank: 0,
+                program: 0,
+            });
+            let tone = ToneV1 {
+                touch: if synth.velocity_enabled() {
+                    TouchV1::Normal
+                } else {
+                    TouchV1::Fixed
+                },
+                ..ToneV1::default()
+            };
+            out.tones.insert(tone_key(path), tone);
+        }
+        out
+    }
+}
+
+/// Chooses which bank file to load. A selected file that no longer exists
+/// falls back to the bundled bank and reports its file name; the config
+/// entry itself is never touched.
+pub fn resolve_selection(
+    sel: Option<&BankSelectionV1>,
+    exists: impl Fn(&Path) -> bool,
+    bundled: Option<PathBuf>,
+) -> (Option<PathBuf>, Option<String>) {
+    match sel {
+        Some(s) if exists(&s.path) => (Some(s.path.clone()), None),
+        Some(s) => {
+            let name = s
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| s.path.to_string_lossy().into_owned());
+            (bundled, Some(name))
+        }
+        None => (bundled, None),
     }
 }

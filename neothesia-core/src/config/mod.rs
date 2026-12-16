@@ -1,8 +1,9 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 mod model;
 
 pub use model::{
+    resolve_selection, BankSelectionV1, RoomV1, SoundConfigV1, ToneV1, TouchV1,
     ColorSchemaV1, ColourModeV1, KnownDeviceV1, LumiSettingsV1, MicSettingsV1, OctaveModeV1, LUMI_UI_BRIGHTNESS,
     LUMI_UI_FIXED_VELOCITY, LUMI_UI_SENSITIVITY,
 };
@@ -52,6 +53,7 @@ impl Model {
             appearance,
             song_library,
             piano_theme,
+            sound,
         } = config;
 
         Self {
@@ -64,11 +66,16 @@ impl Model {
             appearance: AppearanceConfig::V1(appearance),
             song_library,
             piano_theme,
+            sound: Some(sound),
         }
     }
 
     fn build(self) -> Config {
+        let sound = self
+            .sound
+            .unwrap_or_else(|| SoundConfigV1::migrate_from(&self.synth));
         Config {
+            sound,
             playback: match self.playback {
                 PlaybackConfig::V1(v) => v,
             },
@@ -105,6 +112,7 @@ pub struct Config {
     keyboard_layout: LayoutConfigV1,
     song_library: SongLibraryConfig,
     piano_theme: PianoThemeConfig,
+    sound: SoundConfigV1,
 }
 
 impl Default for Config {
@@ -318,10 +326,7 @@ impl Config {
     }
 
     pub fn velocity_enabled(&self) -> bool {
-        match &self.synth_config {
-            SynthConfig::V1(_) => false,
-            SynthConfig::V2(v2) => v2.velocity_enabled,
-        }
+        self.touch() != TouchV1::Fixed
     }
 
     pub fn set_velocity_enabled(&mut self, enabled: bool) {
@@ -335,6 +340,51 @@ impl Config {
                 self.synth_config = SynthConfig::V2(v2);
             }
             SynthConfig::V2(v2) => v2.velocity_enabled = enabled,
+        }
+        if let Some(path) = self.sound.selection.as_ref().map(|s| s.path.clone()) {
+            let mut tone = self.tone_for(&path);
+            tone.touch = if enabled { TouchV1::Normal } else { TouchV1::Fixed };
+            self.set_tone_for(&path, tone);
+        }
+    }
+
+    pub fn sound(&self) -> &SoundConfigV1 {
+        &self.sound
+    }
+
+    pub fn bank_selection(&self) -> Option<&BankSelectionV1> {
+        self.sound.selection.as_ref()
+    }
+
+    pub fn set_bank_selection(&mut self, sel: BankSelectionV1) {
+        self.sound.selection = Some(sel);
+    }
+
+    pub fn set_show_all_instruments(&mut self, show: bool) {
+        self.sound.show_all_instruments = show;
+    }
+
+    pub fn tone_for(&self, bank_path: &Path) -> ToneV1 {
+        self.sound
+            .tones
+            .get(&model::tone_key(bank_path))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn set_tone_for(&mut self, bank_path: &Path, mut tone: ToneV1) {
+        tone.a4_hz = tone.a4_hz.clamp(model::A4_MIN_HZ, model::A4_MAX_HZ);
+        tone.trim_db = tone.trim_db.clamp(model::TRIM_MIN_DB, model::TRIM_MAX_DB);
+        self.sound.tones.insert(model::tone_key(bank_path), tone);
+    }
+
+    /// Touch of the selected bank. With no selection, falls back to the
+    /// legacy velocity flag so unmigrated configs keep their behaviour.
+    pub fn touch(&self) -> TouchV1 {
+        match self.bank_selection() {
+            Some(sel) => self.tone_for(&sel.path).touch,
+            None if self.synth_config.velocity_enabled() => TouchV1::Normal,
+            None => TouchV1::Fixed,
         }
     }
 
@@ -653,6 +703,89 @@ mod tests {
         fn from_model_default() -> Self {
             Model::default().build()
         }
+    }
+
+    #[test]
+    fn sound_defaults() {
+        let cfg = Config::from_model_default();
+        assert!(cfg.bank_selection().is_none());
+        assert!(!cfg.sound().show_all_instruments);
+        let t = cfg.tone_for(Path::new("/x/a.sf2"));
+        assert_eq!(t, ToneV1::default());
+        assert_eq!((t.room, t.touch, t.a4_hz, t.trim_db), (RoomV1::SmallRoom, TouchV1::Normal, 440.0, 0.0));
+        assert_eq!(cfg.touch(), TouchV1::Normal);
+    }
+
+    #[test]
+    fn migrate_velocity_flag() {
+        let off = parse(r#"(synth: V2(soundfont_folders: [], velocity_enabled: false, soundfont_path: Some("/a/x.sf2")))"#);
+        assert_eq!(off.touch(), TouchV1::Fixed);
+        assert!(!off.velocity_enabled());
+        let on = parse(r#"(synth: V2(soundfont_folders: [], velocity_enabled: true, soundfont_path: Some("/a/x.sf2")))"#);
+        assert_eq!(on.touch(), TouchV1::Normal);
+        assert!(on.velocity_enabled());
+        // No soundfont: the legacy flag still decides.
+        let none = parse(r#"(synth: V2(soundfont_folders: [], velocity_enabled: false))"#);
+        assert_eq!(none.touch(), TouchV1::Fixed);
+    }
+
+    #[test]
+    fn migrate_soundfont_path_to_selection() {
+        let cfg = parse(r#"(synth: V2(soundfont_folders: [], soundfont_path: Some("/a/x.sf2")))"#);
+        let sel = cfg.bank_selection().unwrap();
+        assert_eq!(sel.path, PathBuf::from("/a/x.sf2"));
+        assert_eq!((sel.bank, sel.program), (0, 0));
+        assert!(cfg.sound().tones.contains_key("/a/x.sf2"));
+    }
+
+    #[test]
+    fn sound_section_roundtrips_and_wins_over_migration() {
+        let mut cfg = Config::from_model_default();
+        cfg.set_bank_selection(BankSelectionV1 { path: "/b/y.sf2".into(), bank: 8, program: 1 });
+        let ron = ron_options().to_string(&Model::from_config(cfg)).unwrap();
+        let back = parse(&ron);
+        assert_eq!(back.bank_selection().unwrap().program, 1);
+    }
+
+    #[test]
+    fn tone_clamps() {
+        let mut cfg = Config::from_model_default();
+        let p = Path::new("/a/x.sf2");
+        cfg.set_tone_for(p, ToneV1 { a4_hz: 500.0, trim_db: -40.0, ..ToneV1::default() });
+        assert_eq!((cfg.tone_for(p).a4_hz, cfg.tone_for(p).trim_db), (450.0, -12.0));
+        cfg.set_tone_for(p, ToneV1 { a4_hz: 400.0, trim_db: 20.0, ..ToneV1::default() });
+        assert_eq!((cfg.tone_for(p).a4_hz, cfg.tone_for(p).trim_db), (430.0, 6.0));
+    }
+
+    #[test]
+    fn tone_keyed_by_path() {
+        let mut cfg = Config::from_model_default();
+        let a = Path::new("/one/piano.sf2");
+        let b = Path::new("/two/piano.sf2");
+        cfg.set_tone_for(a, ToneV1 { room: RoomV1::Hall, ..ToneV1::default() });
+        assert_eq!(cfg.tone_for(a).room, RoomV1::Hall);
+        assert_eq!(cfg.tone_for(b).room, RoomV1::SmallRoom);
+    }
+
+    #[test]
+    fn resolve_missing_falls_back() {
+        let sel = BankSelectionV1 { path: "/gone/old.sf2".into(), bank: 0, program: 0 };
+        let bundled = Some(PathBuf::from("/app/default.sf2"));
+        let (load, missing) = resolve_selection(Some(&sel), |_| false, bundled.clone());
+        assert_eq!(load, bundled);
+        assert_eq!(missing.as_deref(), Some("old.sf2"));
+        let (load, missing) = resolve_selection(Some(&sel), |_| true, bundled.clone());
+        assert_eq!(load, Some(PathBuf::from("/gone/old.sf2")));
+        assert_eq!(missing, None);
+        let (load, missing) = resolve_selection(None, |_| true, bundled.clone());
+        assert_eq!((load, missing), (bundled, None));
+    }
+
+    #[test]
+    fn old_config_without_sound_loads() {
+        let cfg = parse("(waterfall: V1(animation_speed: 400.0))");
+        assert!(cfg.bank_selection().is_none());
+        assert_eq!(cfg.touch(), TouchV1::Normal);
     }
 
     #[test]
