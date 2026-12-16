@@ -213,6 +213,10 @@ impl MacroquadNeothesia {
                 scene.initialize(&mut self.context);
                 self.current_scene = Box::new(scene) as Box<dyn PlyScene>;
             }
+            NeothesiaEvent::ShowMicCalibration => {
+                self.current_scene =
+                    Box::new(crate::scene::MicCalibrationScene::new(&self.context)) as Box<dyn PlyScene>;
+            }
             NeothesiaEvent::ResumeFromSettings => {
                 // Return directly to playing scene with resume state
                 let playback_gain = self.context.config.playback_gain();

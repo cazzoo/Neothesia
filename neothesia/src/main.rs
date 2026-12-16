@@ -2,6 +2,7 @@
 
 mod device_routing;
 mod mic_filter;
+mod mic_calibration;
 mod midi_input_macroquad;
 mod common;
 mod context_macroquad;

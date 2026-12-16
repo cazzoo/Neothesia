@@ -103,6 +103,15 @@ impl PlySettingsScene {
                 ctx.config.save();
             }
             SettingsInteraction::DeviceSettingsChanged(id, settings) => {
+                if id.0 == ::devices::MIC_ID
+                    && settings.enabled
+                    && ctx.config.mic_settings(&id.0).is_none()
+                {
+                    // First time: remember it and suggest headphones.
+                    ctx.config.set_mic_settings(&id.0, Default::default());
+                    ctx.toast
+                        .show("Tip: use headphones so the microphone only hears your piano".to_string());
+                }
                 ctx.midi_input
                     .set_device_settings(&id, settings, &mut ctx.config);
             }
@@ -112,6 +121,17 @@ impl PlySettingsScene {
                 // Pushed to the LUMI by the main loop's next driver update.
                 ctx.lumi
                     .set_config(&id, ctx.config.lumi_settings(&id.0).cloned());
+            }
+            SettingsInteraction::MicrophoneSettingsChanged(settings) => {
+                let enabled = ctx
+                    .midi_input
+                    .settings()
+                    .get(&::devices::DeviceId(::devices::MIC_ID.into()))
+                    .is_some_and(|s| s.enabled);
+                ctx.midi_input.set_microphone(enabled, settings, &mut ctx.config);
+            }
+            SettingsInteraction::CalibrateMicrophone => {
+                self.pending_nav_event = Some(NeothesiaEvent::ShowMicCalibration);
             }
             SettingsInteraction::OutputDeviceSelected(device) => {
                 log::info!("Output device selected: {}", device);
@@ -303,6 +323,9 @@ impl PlyScene for PlySettingsScene {
             ),
             crate::settings::SettingsTab::Devices => {
                 self.devices_page.devices = ctx.midi_input.devices();
+                self.devices_page.mic_status = ctx.midi_input.microphone_status();
+                self.devices_page.mic_level_db = ctx.midi_input.microphone_level_db();
+                self.devices_page.mic_inputs = ctx.midi_input.microphone_inputs();
                 self.devices_page.render(
                     content_x,
                     content_y,

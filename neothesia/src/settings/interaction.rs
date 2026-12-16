@@ -12,6 +12,8 @@ pub enum SettingsInteraction {
     SoundFontSelected(usize),
     DeviceSettingsChanged(DeviceId, DeviceSettings),
     LumiSettingsChanged(DeviceId, neothesia_core::config::LumiSettingsV1),
+    MicrophoneSettingsChanged(neothesia_core::config::MicSettingsV1),
+    CalibrateMicrophone,
     OutputDeviceSelected(String),
     AudioGainChanged(f32),
     PlaybackGainChanged(f32),

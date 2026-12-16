@@ -6,7 +6,10 @@ use neothesia_core::config::{
     ColourModeV1, Config, LumiSettingsV1, OctaveModeV1, LUMI_UI_BRIGHTNESS,
     LUMI_UI_FIXED_VELOCITY, LUMI_UI_SENSITIVITY,
 };
+use macroquad::prelude::{draw_rectangle, draw_text, Color, WHITE};
+use neothesia_core::config::MicSettingsV1;
 use neothesia_core::design::spacing;
+use ::devices::mic::MicStatus;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceRow {
@@ -207,8 +210,112 @@ fn render_lumi_panel(
     changed.then_some(next)
 }
 
+/// Text summarising the calibration of the microphone.
+pub fn mic_calibration_label(m: &MicSettingsV1) -> String {
+    if m.latency_ms > 0.0 {
+        format!("Delay {:.0} ms · noise {:.0} dB", m.latency_ms, m.noise_floor_db)
+    } else {
+        "Not calibrated".to_string()
+    }
+}
+
+/// Next input in the list (wraps through "system default" = `None`).
+fn next_mic_input(current: Option<&str>, inputs: &[String]) -> Option<String> {
+    match current {
+        None => inputs.first().cloned(),
+        Some(c) => match inputs.iter().position(|i| i == c) {
+            Some(i) => inputs.get(i + 1).cloned(),
+            None => None,
+        },
+    }
+}
+
+/// Fraction (0..=1) of the level meter for a dBFS level on a -60..0 scale.
+fn meter_fraction(level_db: f32) -> f32 {
+    ((level_db + 60.0) / 60.0).clamp(0.0, 1.0)
+}
+
+const MIC_PANEL_H: f32 = 3.0 * 64.0 + 8.0;
+
+/// Microphone controls under its device card; returns the interaction, if any.
+#[allow(clippy::too_many_arguments)]
+fn render_mic_panel(
+    x: f32,
+    y: f32,
+    width: f32,
+    current: &MicSettingsV1,
+    status: &MicStatus,
+    level_db: f32,
+    inputs: &[String],
+    mx: f32,
+    my: f32,
+    mouse_pressed: bool,
+    mouse_down: bool,
+) -> SettingsInteraction {
+    let gap = spacing::MD;
+    let col_w = (width - gap) / 2.0;
+    let (x1, x2) = (x, x + col_w + gap);
+    let mut result = SettingsInteraction::None;
+
+    let label = current.input_device.as_deref().unwrap_or("System default");
+    let mut input = Dropdown::new(x1, y, col_w, "Input device", label);
+    input.height = 56.0;
+    if input.render(mx, my, mouse_pressed) {
+        let mut next = current.clone();
+        next.input_device = next_mic_input(current.input_device.as_deref(), inputs);
+        result = SettingsInteraction::MicrophoneSettingsChanged(next);
+    }
+
+    // Level meter, -60..0 dB.
+    draw_text("Level", x2, y + 16.0, 14.0, WHITE);
+    draw_rectangle(x2, y + 26.0, col_w, 14.0, Color::from_rgba(40, 44, 64, 255));
+    draw_rectangle(
+        x2,
+        y + 26.0,
+        col_w * meter_fraction(level_db),
+        14.0,
+        Color::from_rgba(90, 200, 140, 255),
+    );
+
+    if let Some(v) = Slider::new(
+        x1,
+        y + 64.0 + 20.0,
+        col_w,
+        &format!("Sensitivity: {:+.0} dB", current.sensitivity_db),
+        current.sensitivity_db,
+        -12.0,
+        12.0,
+        "",
+    )
+    .render(mx, my, mouse_pressed, mouse_down)
+    {
+        let mut next = current.clone();
+        next.sensitivity_db = v.round().clamp(-12.0, 12.0);
+        result = SettingsInteraction::MicrophoneSettingsChanged(next);
+    }
+
+    let (bx, by, bw, bh) = (x2, y + 64.0 + 8.0, 160.0, 40.0);
+    let hover = mx >= bx && mx <= bx + bw && my >= by && my <= by + bh;
+    let fill = if hover { Color::from_rgba(80, 90, 130, 255) } else { Color::from_rgba(50, 56, 84, 255) };
+    draw_rectangle(bx, by, bw, bh, fill);
+    draw_text("Calibrate...", bx + 16.0, by + 26.0, 22.0, WHITE);
+    if hover && mouse_pressed {
+        result = SettingsInteraction::CalibrateMicrophone;
+    }
+
+    let status_text = match status {
+        MicStatus::Unavailable(reason) => format!("unavailable: {reason}"),
+        _ => mic_calibration_label(current),
+    };
+    draw_text(&status_text, x1, y + 2.0 * 64.0 + 24.0, 18.0, WHITE);
+    result
+}
+
 pub struct DevicesPage {
     scroll_offset: f32,
+    pub mic_status: MicStatus,
+    pub mic_level_db: f32,
+    pub mic_inputs: Vec<String>,
     /// Refreshed by the scene before each render.
     pub devices: Vec<(DeviceInfo, DeviceSettings, bool)>,
 }
@@ -217,6 +324,9 @@ impl DevicesPage {
     pub fn new() -> Self {
         Self {
             scroll_offset: 0.0,
+            mic_status: MicStatus::Off,
+            mic_level_db: -90.0,
+            mic_inputs: Vec::new(),
             devices: Vec::new(),
         }
     }
@@ -316,6 +426,31 @@ impl SettingsPage for DevicesPage {
                 .devices
                 .iter()
                 .any(|(info, _, _)| info.id == row.id && info.kind == DeviceKind::Lumi);
+            let is_mic = self
+                .devices
+                .iter()
+                .any(|(info, _, _)| info.id == row.id && info.kind == DeviceKind::Microphone);
+            if is_mic {
+                let current = config.mic_settings(&row.id.0).cloned().unwrap_or_default();
+                let next = render_mic_panel(
+                    content_x,
+                    card_y,
+                    content_width,
+                    &current,
+                    &self.mic_status,
+                    self.mic_level_db,
+                    &self.mic_inputs,
+                    mx,
+                    my,
+                    mouse_pressed,
+                    mouse_down,
+                );
+                if !matches!(next, SettingsInteraction::None) {
+                    interaction = next;
+                }
+                card_y += MIC_PANEL_H + spacing::MD;
+            }
+
             if is_lumi && row.enabled {
                 let current = config.lumi_settings(&row.id.0).cloned().unwrap_or_default();
                 if let Some(next) = render_lumi_panel(
@@ -398,6 +533,21 @@ mod tests {
         assert_eq!(value_label("X", None, "%"), "X: device default");
         assert_eq!(value_label("X", Some(5), "%"), "X: 5%");
         assert_eq!(next_octave_mode(next_octave_mode(OctaveModeV1::Auto)), OctaveModeV1::Auto);
+    }
+
+    #[test]
+    fn mic_label_and_helpers() {
+        let mut m = MicSettingsV1::default();
+        assert_eq!(mic_calibration_label(&m), "Not calibrated");
+        m.latency_ms = 85.0;
+        m.noise_floor_db = -52.0;
+        assert_eq!(mic_calibration_label(&m), "Delay 85 ms · noise -52 dB");
+        let inputs = vec!["A".to_string(), "B".to_string()];
+        assert_eq!(next_mic_input(None, &inputs), Some("A".into()));
+        assert_eq!(next_mic_input(Some("A"), &inputs), Some("B".into()));
+        assert_eq!(next_mic_input(Some("B"), &inputs), None);
+        assert_eq!(meter_fraction(-60.0), 0.0);
+        assert_eq!(meter_fraction(0.0), 1.0);
     }
 
     #[test]

@@ -136,6 +136,7 @@ pub enum NeothesiaEvent {
     FreePlay(Option<crate::Song>),
     MainMenu(Option<crate::Song>),
     ShowSettings,
+    ShowMicCalibration,
     ResumeFromSettings,
     ShowSongLibrary(Option<crate::Song>),
     ShowSongSelected {
