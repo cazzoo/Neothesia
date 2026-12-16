@@ -1076,7 +1076,7 @@ impl PlyPlayingScene {
         }
         self.run_reported = true;
         let ev = crate::progress::events::run_event_from_record(&run, self.activity.active_secs(), self.run_devices(ctx));
-        if let Some(ev) = crate::progress::events::report_if_played(ev, self.presses.len()) {
+        if let Some(ev) = crate::progress::events::report_if_played(ev) {
             ctx.progress_event(ev);
         }
     }
@@ -2363,7 +2363,7 @@ impl PlyPlayingScene {
             score.max_streak,
             self.run_devices(ctx),
         );
-        if let Some(ev) = crate::progress::events::report_if_played(ev, self.presses.len()) {
+        if let Some(ev) = crate::progress::events::report_if_played(ev) {
             ctx.progress_event(ev);
         }
     }

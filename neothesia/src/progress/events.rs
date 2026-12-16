@@ -156,8 +156,13 @@ impl ActivityTracker {
 }
 
 /// A run with no player key presses is not reported at all.
-pub fn report_if_played(ev: ProgressEvent, player_presses: usize) -> Option<ProgressEvent> {
-    (player_presses > 0).then_some(ev)
+/// A run is reported only if the player hit at least one expected note (key mashing earns nothing).
+pub fn report_if_played(ev: ProgressEvent) -> Option<ProgressEvent> {
+    match &ev {
+        ProgressEvent::RunFinished { notes_hit, .. } if *notes_hit > 0 => Some(ev),
+        ProgressEvent::RunFinished { .. } => None,
+        _ => Some(ev),
+    }
 }
 
 /// Today's practice counts only if at least one part was played to completion with a star.
@@ -271,10 +276,12 @@ mod tests {
     }
 
     #[test]
-    fn zero_press_run_is_not_reported() {
-        let ev = partial_run_event("s.mid", true, 1.0, 600.0, 10, 0, 0, vec![]);
-        assert!(report_if_played(ev.clone(), 0).is_none());
-        assert!(report_if_played(ev, 3).is_some());
+    fn zero_hit_run_is_not_reported() {
+        // Ten presses, none on an expected note: nothing is reported.
+        let mashing = partial_run_event("s.mid", true, 1.0, 600.0, 10, 0, 0, vec![]);
+        assert!(report_if_played(mashing).is_none());
+        let real = partial_run_event("s.mid", true, 1.0, 600.0, 10, 3, 3, vec![]);
+        assert!(report_if_played(real).is_some());
     }
 
     #[test]
