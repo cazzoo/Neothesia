@@ -7,6 +7,7 @@ members = [
   "midi-file",
   "midi-io",
   "devices",
+  "lumi",
 ]
 
 default-members = ["neothesia"]
@@ -20,6 +21,7 @@ neothesia-core = { path = "./neothesia-core" }
 midi-file = { path = "./midi-file" }
 midi-io = { path = "./midi-io" }
 devices = { path = "./devices" }
+lumi = { path = "./lumi" }
 piano-layout = { path = "./piano-layout" }
 ply-engine = "1.0.3"
 
