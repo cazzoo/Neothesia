@@ -75,7 +75,7 @@ const RUNS_SCHEMA: &str = "
     );
 ";
 
-const CURRENT_SCHEMA_VERSION: i32 = 5;
+const CURRENT_SCHEMA_VERSION: i32 = 6;
 
 struct DatabaseConnection {
     conn: Connection,
@@ -160,6 +160,9 @@ impl DatabaseConnection {
         }
         if from_version < 5 {
             self.migrate_to_v5()?;
+        }
+        if from_version < 6 {
+            self.migrate_to_v6()?;
         }
 
         Ok(())
@@ -304,8 +307,19 @@ impl DatabaseConnection {
         Ok(())
     }
 
+    /// Progression state replaces the unused score-only achievements and challenges tables.
+    fn migrate_to_v6(&mut self) -> Result<()> {
+        self.conn.execute_batch(crate::progress::store::SCHEMA)?;
+        self.conn.execute("DROP TABLE IF EXISTS achievements", [])?;
+        self.conn.execute("DROP TABLE IF EXISTS challenges", [])?;
+        self.conn
+            .execute("UPDATE schema_version SET version = 6", [])?;
+        Ok(())
+    }
+
     fn create_schema(&mut self) -> Result<()> {
         self.conn.execute_batch(RUNS_SCHEMA)?;
+        self.conn.execute_batch(crate::progress::store::SCHEMA)?;
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS songs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -336,30 +350,6 @@ impl DatabaseConnection {
                 best_score REAL,
                 last_played_at INTEGER,
                 first_played_at INTEGER
-            )",
-            [],
-        )?;
-
-        self.conn.execute(
-            "CREATE TABLE IF NOT EXISTS achievements (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                description TEXT NOT NULL,
-                unlocked_at INTEGER,
-                progress REAL DEFAULT 0.0
-            )",
-            [],
-        )?;
-
-        self.conn.execute(
-            "CREATE TABLE IF NOT EXISTS challenges (
-                id TEXT PRIMARY KEY,
-                challenge_type TEXT NOT NULL,
-                target REAL NOT NULL,
-                progress REAL DEFAULT 0.0,
-                completed INTEGER DEFAULT 0,
-                created_at INTEGER NOT NULL,
-                expires_at INTEGER NOT NULL
             )",
             [],
         )?;
@@ -1008,6 +998,32 @@ mod tests {
         let db_path = dir.path().join("test_song_library.db");
         let repo = SqliteSongRepository::new(db_path).unwrap();
         (dir, repo)
+    }
+
+    #[test]
+    fn migrates_v5_to_progression_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
+                 INSERT INTO schema_version VALUES (5);
+                 CREATE TABLE achievements (id TEXT PRIMARY KEY);
+                 CREATE TABLE challenges (id TEXT PRIMARY KEY);",
+            )
+            .unwrap();
+        }
+        let repo = SqliteSongRepository::new(path).unwrap();
+        let c = repo.connection().unwrap();
+        let has = |t: &str| -> bool {
+            c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = ?1", [t], |r| r.get::<_, i64>(0)).unwrap() > 0
+        };
+        assert!(has("progress_state") && has("xp_events") && has("streak_days"));
+        assert!(has("challenge_state") && has("achievement_state") && has("weak_tag_snapshots") && has("song_first_play"));
+        assert!(!has("achievements") && !has("challenges"));
+        let v: i32 = c.query_row("SELECT version FROM schema_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, 6);
     }
 
     #[test]

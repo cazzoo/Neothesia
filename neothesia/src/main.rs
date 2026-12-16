@@ -19,8 +19,6 @@ mod lumi_driver;
 mod virtual_resolution;
 mod render;
 mod scoring;
-mod achievements;
-mod challenges;
 mod course;
 mod coach;
 mod progress;
