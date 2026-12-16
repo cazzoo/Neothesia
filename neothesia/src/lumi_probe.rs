@@ -167,7 +167,7 @@ struct Probe<'a, I: ProbeIo> {
     t_first_ack: Option<Instant>,
     t_challenging: Option<Instant>,
     t_ready: Option<Instant>,
-    /// ack_reseeds snapshot taken when the 5 s ping stage ends.
+    /// ack_reseeds counted during the 5 s ping stage only.
     ping_reseeds: Option<u32>,
     stages: Vec<Stage>,
 }
@@ -424,6 +424,7 @@ impl<'a, I: ProbeIo> Probe<'a, I> {
         // 4 (cont.): five seconds of pings
         if self.is_ready() {
             let before = self.session.stats().acks;
+            let reseeds0 = self.session.stats().ack_reseeds;
             let (re0, lost0) = (
                 self.session.stats().reuploads,
                 self.session.stats().lost_count,
@@ -436,7 +437,7 @@ impl<'a, I: ProbeIo> Probe<'a, I> {
                 left_ready |= *self.session.state() != SessionState::Ready;
             }
             let got = self.session.stats().acks - before;
-            self.ping_reseeds = Some(self.session.stats().ack_reseeds);
+            self.ping_reseeds = Some(self.session.stats().ack_reseeds - reseeds0);
             let churn = self.session.stats().reuploads - re0 + self.session.stats().lost_count
                 - lost0;
             let (status, note) = if left_ready || churn > 0 {
