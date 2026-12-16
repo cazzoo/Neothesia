@@ -13,6 +13,8 @@ impl std::fmt::Display for DeviceId {
 pub enum DeviceKind {
     Midi,
     Lumi,
+    /// Notes heard through the system microphone.
+    Microphone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 mod model;
 
 pub use model::{
-    ColorSchemaV1, ColourModeV1, KnownDeviceV1, LumiSettingsV1, OctaveModeV1, LUMI_UI_BRIGHTNESS,
+    ColorSchemaV1, ColourModeV1, KnownDeviceV1, LumiSettingsV1, MicSettingsV1, OctaveModeV1, LUMI_UI_BRIGHTNESS,
     LUMI_UI_FIXED_VELOCITY, LUMI_UI_SENSITIVITY,
 };
 use model::{
@@ -208,6 +208,34 @@ impl Config {
                 enabled: true,
                 game_sound: true,
                 lumi: Some(s),
+                mic: None,
+            }),
+        }
+    }
+
+    /// Microphone settings; `None` = never configured (defaults apply).
+    pub fn mic_settings(&self, id: &str) -> Option<&MicSettingsV1> {
+        self.devices
+            .known_devices
+            .iter()
+            .find(|d| d.id == id)
+            .and_then(|d| d.mic.as_ref())
+    }
+
+    pub fn set_mic_settings(&mut self, id: &str, s: MicSettingsV1) {
+        let s = MicSettingsV1 {
+            sensitivity_db: s.sensitivity_db.clamp(-12.0, 12.0),
+            ..s
+        };
+        match self.devices.known_devices.iter_mut().find(|d| d.id == id) {
+            Some(d) => d.mic = Some(s),
+            // Off and silent until the user enables it.
+            None => self.devices.known_devices.push(KnownDeviceV1 {
+                id: id.to_owned(),
+                enabled: false,
+                game_sound: false,
+                lumi: None,
+                mic: Some(s),
             }),
         }
     }
@@ -517,6 +545,7 @@ mod tests {
                 enabled: true,
                 game_sound: false,
                 lumi: None,
+                mic: None,
             },
             KnownDeviceV1 {
                 id: "B #2".into(),
@@ -531,6 +560,7 @@ mod tests {
                     pressure_sensitivity: None,
                     fixed_velocity: Some(90),
                 }),
+                mic: None,
             },
         ];
         cfg.set_known_devices(v.clone());
@@ -623,5 +653,45 @@ mod tests {
         fn from_model_default() -> Self {
             Model::default().build()
         }
+    }
+
+    #[test]
+    fn mic_settings_roundtrip() {
+        let mut cfg = Config::from_model_default();
+        let m = MicSettingsV1 {
+            input_device: Some("USB Mic".into()),
+            latency_ms: 85.0,
+            noise_floor_db: -52.0,
+            sensitivity_db: 3.0,
+        };
+        cfg.set_mic_settings("Microphone", m.clone());
+        assert_eq!(cfg.mic_settings("Microphone"), Some(&m));
+        assert_eq!(cfg.mic_settings("Other"), None);
+        // Creating the entry must not enable the microphone.
+        let d = &cfg.known_devices()[0];
+        assert!(!d.enabled && !d.game_sound);
+        let s = ron_options().to_string(&Model::from_config(cfg)).unwrap();
+        let back = parse(&s);
+        assert_eq!(back.mic_settings("Microphone"), Some(&m));
+    }
+
+    #[test]
+    fn old_config_without_mic_loads() {
+        let cfg = parse(
+            r#"(devices: V1(output: None, input: None, separate_channels: false, known_devices: [(id: "Microphone", enabled: true, game_sound: true)]))"#,
+        );
+        assert_eq!(cfg.known_devices().len(), 1);
+        assert_eq!(cfg.mic_settings("Microphone"), None);
+        let d = MicSettingsV1::default();
+        assert_eq!(
+            (d.input_device, d.latency_ms, d.noise_floor_db, d.sensitivity_db),
+            (None, 0.0, -60.0, 0.0)
+        );
+        // A partial `mic` struct fills the rest with defaults.
+        let cfg = parse(
+            r#"(devices: V1(output: None, input: None, separate_channels: false, known_devices: [(id: "Microphone", enabled: true, game_sound: false, mic: Some(latency_ms: 90.0))]))"#,
+        );
+        let m = cfg.mic_settings("Microphone").unwrap();
+        assert_eq!((m.latency_ms, m.noise_floor_db), (90.0, -60.0));
     }
 }

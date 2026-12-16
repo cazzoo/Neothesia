@@ -1,17 +1,41 @@
 use crate::{
-    DeviceEvent, DeviceId, DeviceInfo, DeviceSettings, OutputHandle, PortBackend, PortHandle,
-    classify, default_settings, normalize_port_name,
+    Capabilities, DeviceEvent, DeviceId, DeviceInfo, DeviceKind, DeviceSettings, OutputHandle,
+    PortBackend, PortHandle, classify, default_settings, normalize_port_name,
+    mic::{
+        AudioCapture, DetectorConfig, MicSettings, MicStatus, MonophonicDetector, NoteDetector,
+        rms_db,
+    },
 };
 use midi_file::midly::{MidiMessage, live::LiveEvent, num::u7};
 use std::{
     collections::{HashMap, HashSet},
-    sync::mpsc::{Receiver, Sender, channel},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+        mpsc::{Receiver, Sender, channel},
+    },
     time::{Duration, Instant},
 };
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(1);
 /// Partial SysEx buffers larger than this are dropped.
 const MAX_SYSEX: usize = 64 * 1024;
+/// Id (and name) of the microphone pseudo-device.
+const MIC_ID: &str = "Microphone";
+/// Level reported before any audio arrived.
+const MIC_SILENCE_DB: f32 = -120.0;
+
+/// Keeps the microphone's `OpenPort` shaped like a MIDI one; the capture is owned by `Mic`.
+struct MicHandle;
+impl PortHandle for MicHandle {}
+
+struct Mic {
+    capture: Box<dyn AudioCapture>,
+    settings: MicSettings,
+    status: MicStatus,
+    /// f32 bits of the last frame's RMS in dBFS, written by the audio thread.
+    level: Arc<AtomicU32>,
+}
 
 struct OpenPort {
     _handle: Box<dyn PortHandle>,
@@ -38,6 +62,7 @@ pub struct DeviceManager<B: PortBackend> {
     group_counts: HashMap<String, Vec<String>>,
     /// Groups whose size changed since the last reconcile: all their devices restart.
     restart_groups: HashSet<String>,
+    mic: Option<Mic>,
     tx: Sender<(DeviceId, Vec<u8>)>,
     rx: Receiver<(DeviceId, Vec<u8>)>,
 }
@@ -63,6 +88,7 @@ impl<B: PortBackend> DeviceManager<B> {
             outputs: HashMap::new(),
             group_counts: HashMap::new(),
             restart_groups: HashSet::new(),
+            mic: None,
             tx,
             rx,
         }
@@ -162,7 +188,8 @@ impl<B: PortBackend> DeviceManager<B> {
             .open
             .iter()
             .filter(|(id, port)| {
-                let here = self.present.iter().any(|(p, _, _)| p == *id);
+                let here = self.present.iter().any(|(p, _, _)| p == *id)
+                    || (id.0 == MIC_ID && self.mic.is_some());
                 let enabled = self.settings.get(*id).is_none_or(|s| s.enabled);
                 !here || !enabled || self.restart_groups.contains(&port.group)
             })
@@ -171,6 +198,9 @@ impl<B: PortBackend> DeviceManager<B> {
         self.restart_groups.clear();
         for id in to_close {
             self.outputs.remove(&id);
+            if id.0 == MIC_ID {
+                self.stop_mic();
+            }
             if let Some(port) = self.open.remove(&id) {
                 for (channel, key) in port.held {
                     events.push(DeviceEvent::Midi {
@@ -215,6 +245,154 @@ impl<B: PortBackend> DeviceManager<B> {
                 }
             }
         }
+
+        self.reconcile_mic(events);
+    }
+
+    /// Starts the microphone capture when it is enabled and not running.
+    fn reconcile_mic(&mut self, events: &mut Vec<DeviceEvent>) {
+        let id = DeviceId(MIC_ID.into());
+        let enabled = self.settings.get(&id).is_some_and(|s| s.enabled);
+        let Some(mic) = &mut self.mic else {
+            return;
+        };
+        if !enabled {
+            mic.status = MicStatus::Off;
+            return;
+        }
+        if self.open.contains_key(&id) || self.failed.contains(&id) {
+            return;
+        }
+
+        let tx = self.tx.clone();
+        let level = mic.level.clone();
+        let device = id.clone();
+        let mut detector: Option<(u32, MonophonicDetector)> = None;
+        let threshold_db = mic.settings.threshold_db();
+        let sink = Box::new(move |samples: &[f32], rate: u32| {
+            level.store(rms_db(samples).to_bits(), Ordering::Relaxed);
+            let det = match &mut detector {
+                Some((r, d)) if *r == rate => d,
+                slot => {
+                    let cfg = DetectorConfig {
+                        sample_rate: rate,
+                        threshold_db,
+                    };
+                    &mut slot.insert((rate, MonophonicDetector::new(cfg))).1
+                }
+            };
+            for n in det.process(samples) {
+                let bytes = if n.on {
+                    vec![0x90, n.note, n.velocity.max(1)]
+                } else {
+                    vec![0x80, n.note, 0]
+                };
+                let _ = tx.send((device.clone(), bytes));
+            }
+        });
+        match mic.capture.start(mic.settings.input_device.as_deref(), sink) {
+            Ok(()) => {
+                mic.status = MicStatus::Running;
+                self.open.insert(
+                    id.clone(),
+                    OpenPort {
+                        _handle: Box::new(MicHandle),
+                        held: Vec::new(),
+                        group: MIC_ID.to_string(),
+                        sysex: None,
+                    },
+                );
+                events.push(DeviceEvent::Connected(self.known[&id].clone()));
+            }
+            Err(err) => {
+                log::error!("Microphone unavailable: {err}");
+                mic.status = MicStatus::Unavailable(err);
+                self.failed.insert(id);
+            }
+        }
+    }
+
+    fn stop_mic(&mut self) {
+        if let Some(mic) = &mut self.mic {
+            mic.capture.stop();
+            mic.level.store(MIC_SILENCE_DB.to_bits(), Ordering::Relaxed);
+            if mic.status == MicStatus::Running {
+                mic.status = MicStatus::Off;
+            }
+        }
+    }
+
+    /// Installs (or, with `None`, removes) the microphone device. It is listed by
+    /// `devices()` and starts capturing on the next `poll` once `enabled`. Calling this
+    /// again restarts the capture so new settings take effect.
+    pub fn set_microphone(
+        &mut self,
+        capture: Option<Box<dyn AudioCapture>>,
+        settings: MicSettings,
+        enabled: bool,
+    ) {
+        let id = DeviceId(MIC_ID.into());
+        // Close a running capture through the normal path (held notes get a NoteOff).
+        if self.open.contains_key(&id) {
+            self.restart_groups.insert(MIC_ID.to_string());
+        }
+        self.failed.remove(&id);
+        match capture {
+            Some(capture) => {
+                if let Some(old) = &mut self.mic {
+                    old.capture.stop();
+                }
+                self.mic = Some(Mic {
+                    capture,
+                    settings,
+                    status: MicStatus::Off,
+                    level: Arc::new(AtomicU32::new(MIC_SILENCE_DB.to_bits())),
+                });
+                self.known.insert(
+                    id.clone(),
+                    DeviceInfo {
+                        id: id.clone(),
+                        name: MIC_ID.to_string(),
+                        kind: DeviceKind::Microphone,
+                        capabilities: Capabilities {
+                            lights: false,
+                            pressure: false,
+                        },
+                    },
+                );
+                // Off and silent unless the user turned it on.
+                let game_sound = self.settings.get(&id).is_some_and(|s| s.game_sound);
+                self.settings
+                    .insert(id, DeviceSettings { enabled, game_sound });
+            }
+            None => {
+                // Without a capture the device is gone; the close path emits the NoteOffs.
+                if let Some(old) = &mut self.mic {
+                    old.capture.stop();
+                }
+                self.mic = None;
+                self.known.remove(&id);
+            }
+        }
+    }
+
+    pub fn microphone_status(&self) -> MicStatus {
+        self.mic.as_ref().map_or(MicStatus::Off, |m| m.status.clone())
+    }
+
+    /// RMS of the latest audio frame in dBFS, for a level meter.
+    pub fn microphone_level_db(&self) -> f32 {
+        self.mic.as_ref().map_or(MIC_SILENCE_DB, |m| {
+            f32::from_bits(m.level.load(Ordering::Relaxed))
+        })
+    }
+
+    /// Names of the available audio inputs (empty when unavailable).
+    pub fn microphone_inputs(&self) -> Vec<String> {
+        self.mic
+            .as_ref()
+            .and_then(|m| m.capture.list_inputs().ok())
+            .unwrap_or_default()
     }
 
     fn drain(&mut self, events: &mut Vec<DeviceEvent>) {
@@ -291,6 +469,8 @@ impl<B: PortBackend> DeviceManager<B> {
                 self.settings
                     .keys()
                     .filter(|id| !self.present.iter().any(|(p, _, _)| p == *id))
+                    // Stored microphone settings are hidden while there is no microphone.
+                    .filter(|id| id.0 != MIC_ID || self.mic.is_some())
                     .cloned(),
             )
             .map(|id| {
@@ -768,5 +948,224 @@ mod tests {
         }
         fake.send("A", &[0xF7]);
         assert!(sysex_events(&m.poll(t0)).is_empty());
+    }
+
+    // ---- microphone ----
+
+    use crate::mic::{AudioCapture, AudioSink, MicSettings, MicStatus};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct FakeCapture {
+        sink: Arc<Mutex<Option<AudioSink>>>,
+        fail: Option<String>,
+        started: Arc<Mutex<Vec<Option<String>>>>,
+    }
+
+    impl AudioCapture for FakeCapture {
+        fn start(&mut self, device: Option<&str>, sink: AudioSink) -> Result<(), String> {
+            self.started.lock().unwrap().push(device.map(String::from));
+            if let Some(e) = &self.fail {
+                return Err(e.clone());
+            }
+            *self.sink.lock().unwrap() = Some(sink);
+            Ok(())
+        }
+        fn stop(&mut self) {
+            *self.sink.lock().unwrap() = None;
+        }
+        fn list_inputs(&self) -> Result<Vec<String>, String> {
+            Ok(vec!["Built-in".into(), "USB Mic".into()])
+        }
+    }
+
+    impl FakeCapture {
+        /// Replays `samples` through the sink in odd-sized chunks, like an audio callback.
+        fn feed(&self, samples: &[f32], rate: u32) {
+            let mut guard = self.sink.lock().unwrap();
+            if let Some(sink) = guard.as_mut() {
+                for chunk in samples.chunks(441) {
+                    sink(chunk, rate);
+                }
+            }
+        }
+    }
+
+    fn sine(hz: f32, secs: f32, rate: u32, amp: f32) -> Vec<f32> {
+        (0..(secs * rate as f32) as usize)
+            .map(|i| amp * (std::f32::consts::TAU * hz * i as f32 / rate as f32).sin())
+            .collect()
+    }
+
+    const MIC: &str = "Microphone";
+
+    fn mic_mgr(cap: &FakeCapture, enabled: bool) -> DeviceManager<FakeBackend> {
+        let (mut m, _) = mgr(&[]);
+        m.set_microphone(Some(Box::new(cap.clone())), MicSettings::default(), enabled);
+        m
+    }
+
+    fn keys(ev: &[DeviceEvent]) -> Vec<(u8, bool)> {
+        ev.iter()
+            .filter_map(|e| match e {
+                DeviceEvent::Midi {
+                    device,
+                    channel: 0,
+                    message,
+                } if *device == id(MIC) => match message {
+                    MidiMessage::NoteOn { key, .. } => Some((key.as_int(), true)),
+                    MidiMessage::NoteOff { key, .. } => Some((key.as_int(), false)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn mic_emits_note_events() {
+        let cap = FakeCapture::default();
+        let mut m = mic_mgr(&cap, true);
+        let t0 = Instant::now();
+        let ev = m.poll(t0);
+        assert!(
+            matches!(&ev[..], [DeviceEvent::Connected(i)]
+                if i.id == id(MIC) && i.kind == DeviceKind::Microphone)
+        );
+        assert_eq!(m.microphone_status(), MicStatus::Running);
+
+        let mut audio = vec![0.0; 4410];
+        audio.extend(sine(440.0, 0.5, 44100, 0.1));
+        audio.extend(vec![0.0; 13230]);
+        cap.feed(&audio, 44100);
+        let ev = m.poll(t0);
+        assert_eq!(keys(&ev), vec![(69, true), (69, false)], "{ev:?}");
+        assert!(m.microphone_level_db() < -50.0, "ends in silence");
+    }
+
+    #[test]
+    fn mic_level_follows_input() {
+        let cap = FakeCapture::default();
+        let mut m = mic_mgr(&cap, true);
+        m.poll(Instant::now());
+        cap.feed(&sine(440.0, 0.2, 44100, 0.1), 44100);
+        let db = m.microphone_level_db();
+        assert!((-30.0..-20.0).contains(&db), "{db}");
+    }
+
+    #[test]
+    fn mic_disabled_emits_nothing() {
+        let cap = FakeCapture::default();
+        let mut m = mic_mgr(&cap, false);
+        assert!(m.poll(Instant::now()).is_empty());
+        assert_eq!(m.microphone_status(), MicStatus::Off);
+        assert!(cap.started.lock().unwrap().is_empty());
+        cap.feed(&sine(440.0, 0.5, 44100, 0.1), 44100);
+        assert!(m.poll(Instant::now()).is_empty());
+    }
+
+    #[test]
+    fn mic_start_failure_is_unavailable() {
+        let cap = FakeCapture {
+            fail: Some("permission denied".into()),
+            ..Default::default()
+        };
+        let mut m = mic_mgr(&cap, true);
+        let t0 = Instant::now();
+        assert!(m.poll(t0).is_empty());
+        assert_eq!(
+            m.microphone_status(),
+            MicStatus::Unavailable("permission denied".into())
+        );
+        // Not retried every poll.
+        m.poll(t0 + Duration::from_millis(10));
+        assert_eq!(cap.started.lock().unwrap().len(), 1);
+        let mic = m.devices().into_iter().find(|d| d.0.id == id(MIC)).unwrap();
+        assert!(!mic.2, "not connected");
+    }
+
+    #[test]
+    fn mic_defaults_off_and_silent() {
+        let cap = FakeCapture::default();
+        let m = mic_mgr(&cap, false);
+        let (info, settings, connected) =
+            m.devices().into_iter().find(|d| d.0.id == id(MIC)).unwrap();
+        assert_eq!(info.kind, DeviceKind::Microphone);
+        assert_eq!(
+            info.capabilities,
+            Capabilities {
+                lights: false,
+                pressure: false
+            }
+        );
+        assert!(!settings.enabled && !settings.game_sound);
+        assert!(!connected);
+        // Enabling keeps the sound default off.
+        let mut m = m;
+        m.set_microphone(Some(Box::new(cap.clone())), MicSettings::default(), true);
+        assert!(!m.settings()[&id(MIC)].game_sound);
+    }
+
+    #[test]
+    fn mic_disable_releases_held_notes() {
+        let cap = FakeCapture::default();
+        let mut m = mic_mgr(&cap, true);
+        let t0 = Instant::now();
+        m.poll(t0);
+        let mut audio = vec![0.0; 4410];
+        audio.extend(sine(440.0, 0.3, 44100, 0.1));
+        cap.feed(&audio, 44100);
+        assert_eq!(keys(&m.poll(t0)), vec![(69, true)]);
+        m.set_settings(
+            &id(MIC),
+            DeviceSettings {
+                enabled: false,
+                game_sound: false,
+            },
+        );
+        let ev = m.poll(t0 + Duration::from_millis(10));
+        assert_eq!(keys(&ev), vec![(69, false)]);
+        assert_eq!(ev.last(), Some(&DeviceEvent::Disconnected(id(MIC))));
+        assert_eq!(m.microphone_status(), MicStatus::Off);
+        assert!(cap.sink.lock().unwrap().is_none(), "capture stopped");
+    }
+
+    #[test]
+    fn mic_uses_selected_input_and_lists_inputs() {
+        let cap = FakeCapture::default();
+        let (mut m, _) = mgr(&[]);
+        let settings = MicSettings {
+            input_device: Some("USB Mic".into()),
+            ..Default::default()
+        };
+        m.set_microphone(Some(Box::new(cap.clone())), settings, true);
+        m.poll(Instant::now());
+        assert_eq!(*cap.started.lock().unwrap(), vec![Some("USB Mic".to_string())]);
+        assert_eq!(m.microphone_inputs(), vec!["Built-in", "USB Mic"]);
+    }
+
+    #[test]
+    fn mic_settings_change_restarts_capture() {
+        let cap = FakeCapture::default();
+        let mut m = mic_mgr(&cap, true);
+        let t0 = Instant::now();
+        m.poll(t0);
+        let loud = MicSettings {
+            sensitivity_db: 12.0,
+            ..Default::default()
+        };
+        m.set_microphone(Some(Box::new(cap.clone())), loud, true);
+        let ev = m.poll(t0 + Duration::from_millis(10));
+        assert!(matches!(&ev[..], [DeviceEvent::Disconnected(_), DeviceEvent::Connected(_)]));
+        assert_eq!(cap.started.lock().unwrap().len(), 2);
+        assert_eq!(m.microphone_status(), MicStatus::Running);
+    }
+
+    #[test]
+    fn no_microphone_means_no_entry() {
+        let (m, _) = mgr(&[]);
+        assert_eq!(m.microphone_status(), MicStatus::Off);
+        assert!(m.devices().is_empty());
+        assert!(m.microphone_inputs().is_empty());
     }
 }

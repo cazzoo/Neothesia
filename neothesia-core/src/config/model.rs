@@ -353,7 +353,7 @@ pub struct DevicesConfigV1 {
     pub known_devices: Vec<KnownDeviceV1>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct KnownDeviceV1 {
     pub id: String,
     pub enabled: bool,
@@ -361,6 +361,41 @@ pub struct KnownDeviceV1 {
     /// ROLI LUMI settings; `None` until the user touches them (nothing is pushed then).
     #[serde(default)]
     pub lumi: Option<LumiSettingsV1>,
+    /// Microphone settings (only meaningful on the `Microphone` device).
+    #[serde(default)]
+    pub mic: Option<MicSettingsV1>,
+}
+
+/// Settings of the microphone input device.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MicSettingsV1 {
+    /// Audio input device name; `None` = system default.
+    #[serde(default)]
+    pub input_device: Option<String>,
+    /// Calibrated delay between playing and hearing a note.
+    #[serde(default)]
+    pub latency_ms: f32,
+    /// Calibrated background level in dBFS.
+    #[serde(default = "default_mic_noise_floor_db")]
+    pub noise_floor_db: f32,
+    /// -12..=12 dB shift of the detection threshold.
+    #[serde(default)]
+    pub sensitivity_db: f32,
+}
+
+fn default_mic_noise_floor_db() -> f32 {
+    -60.0
+}
+
+impl Default for MicSettingsV1 {
+    fn default() -> Self {
+        Self {
+            input_device: None,
+            latency_ms: 0.0,
+            noise_floor_db: default_mic_noise_floor_db(),
+            sensitivity_db: 0.0,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
