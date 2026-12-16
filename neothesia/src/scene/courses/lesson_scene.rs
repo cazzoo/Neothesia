@@ -210,6 +210,7 @@ impl LessonScene {
                 learn_mode: rung.learn_mode,
                 speed: rung.speed,
                 label,
+                song_key: format!("lesson:{}/{}", s.course.id, s.lesson_id),
             },
         })
     }

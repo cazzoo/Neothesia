@@ -53,7 +53,29 @@ pub trait SongRepository: Send + Sync {
     }
 }
 
-const CURRENT_SCHEMA_VERSION: i32 = 4;
+const RUNS_SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        song_key TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        speed REAL NOT NULL,
+        timed INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_runs_song_key ON runs(song_key, started_at);
+    CREATE TABLE IF NOT EXISTS run_notes (
+        run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        idx INTEGER NOT NULL,
+        time_s REAL NOT NULL,
+        pitch INTEGER NOT NULL,
+        hand INTEGER NOT NULL,
+        hit INTEGER NOT NULL,
+        timing_ms REAL NOT NULL DEFAULT 0.0,
+        wrong_near INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (run_id, idx)
+    );
+";
+
+const CURRENT_SCHEMA_VERSION: i32 = 5;
 
 struct DatabaseConnection {
     conn: Connection,
@@ -135,6 +157,9 @@ impl DatabaseConnection {
         }
         if from_version < 4 {
             self.migrate_to_v4()?;
+        }
+        if from_version < 5 {
+            self.migrate_to_v5()?;
         }
 
         Ok(())
@@ -271,7 +296,16 @@ impl DatabaseConnection {
         Ok(())
     }
 
+    /// Per-note run recordings for weakness coaching.
+    fn migrate_to_v5(&mut self) -> Result<()> {
+        self.conn.execute_batch(RUNS_SCHEMA)?;
+        self.conn
+            .execute("UPDATE schema_version SET version = 5", [])?;
+        Ok(())
+    }
+
     fn create_schema(&mut self) -> Result<()> {
+        self.conn.execute_batch(RUNS_SCHEMA)?;
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS songs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -108,6 +108,8 @@ pub struct LessonPlay {
     pub speed: f32,
     /// "Rung 3/6 · 70 % speed · Right hand"
     pub label: String,
+    /// Run-recording key: "lesson:<course>/<lesson>".
+    pub song_key: String,
 }
 
 impl LessonPlay {

@@ -459,6 +459,8 @@ pub struct PlyPlayingScene {
 
     /// Set when this scene plays one rung of a lesson; `None` for ordinary song play.
     lesson: Option<LessonRun>,
+    /// (pitch, song time) of every key press, for run recording; saved when the song ends.
+    presses: Vec<(u8, f32)>,
 }
 
 /// Lesson rung state: which hand is scored and the presses recorded so far.
@@ -525,6 +527,7 @@ impl PlyPlayingScene {
             lumi_excuse_range: None,
             lumi_overlay: (None, None, None),
             lesson: None,
+            presses: Vec::new(),
         }
     }
 
@@ -925,8 +928,9 @@ impl PlyPlayingScene {
 
     fn process_note_hit(&mut self, pressed_note: u8, time_offset_secs: f64) {
         self.waiting_for_notes.remove(&pressed_note);
+        let t = self.playback_time + (time_offset_secs * self.speed_multiplier() as f64) as f32;
+        self.presses.push((pressed_note, t));
         if self.lesson.is_some() {
-            let t = self.playback_time + (time_offset_secs * self.speed_multiplier() as f64) as f32;
             if let Some(l) = &mut self.lesson {
                 l.hits.push((pressed_note, t));
             }
@@ -966,6 +970,33 @@ impl PlyPlayingScene {
             }
         } else {
             self.lumi_flashes.push((pressed_note, false, until));
+        }
+    }
+
+    /// Record this run (every expected note with its outcome) at song end.
+    fn save_run(&self, ctx: &MacroquadContext) {
+        let key = match (&self.lesson, &self.song.path) {
+            (Some(l), _) => l.play.song_key.clone(),
+            (None, Some(path)) => path.to_string_lossy().into_owned(),
+            (None, None) => return,
+        };
+        let map = match &self.lesson {
+            Some(l) => Some((l.play.rh_track, l.play.lh_track)),
+            None => crate::coach::two_part_map(&self.song.file.tracks),
+        };
+        let expected: Vec<(f32, u8, crate::course::Hand)> = self
+            .song
+            .file
+            .tracks
+            .iter()
+            .flat_map(|t| t.notes.iter())
+            .filter(|n| self.lesson.as_ref().is_none_or(|l| l.play.is_scored(n)))
+            .map(|n| (n.start.as_secs_f32(), n.note, crate::coach::hand_for(n, map)))
+            .collect();
+        let timed = !self.wait_mode;
+        let run = crate::coach::recorder::build_run(&key, self.speed_multiplier, timed, &expected, &self.presses);
+        if let Err(e) = ctx.song_library_db.save_run(&run) {
+            log::warn!("Could not save run: {e}");
         }
     }
 
@@ -2168,6 +2199,7 @@ impl PlyScene for PlyPlayingScene {
         self.feed_lumi(ctx);
 
         if !self.paused && !self.looper_active && self.playback_time >= self.song_length {
+            self.save_run(ctx);
             if let Some(lesson) = &self.lesson {
                 let all: Vec<midi_file::MidiNote> = self
                     .song
