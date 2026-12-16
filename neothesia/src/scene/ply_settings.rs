@@ -17,6 +17,9 @@ pub struct PlySettingsScene {
     devices_page: crate::settings::pages::DevicesPage,
     midi_page: crate::settings::pages::MidiPage,
     audio_page: crate::settings::pages::AudioPage,
+    piano_sound_page: crate::settings::pages::PianoSoundPage,
+    /// Result of a bank import running on a worker thread.
+    import_rx: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
     themes_page: crate::settings::pages::ThemesPage,
     folders_page: crate::settings::pages::FoldersPage,
 }
@@ -38,6 +41,8 @@ impl PlySettingsScene {
             devices_page: crate::settings::pages::DevicesPage::new(),
             midi_page: crate::settings::pages::MidiPage::new(),
             audio_page: crate::settings::pages::AudioPage::new(),
+            piano_sound_page: crate::settings::pages::PianoSoundPage::new(),
+            import_rx: None,
             themes_page: crate::settings::pages::ThemesPage::new(),
             folders_page: crate::settings::pages::FoldersPage::new(),
         }
@@ -73,34 +78,57 @@ impl PlySettingsScene {
             }
             SettingsInteraction::AddSoundFontFolder => {
                 self.pick_soundfont_folder(ctx);
-                self.audio_page.mark_needs_refresh();
+                self.piano_sound_page.mark_needs_refresh();
             }
             SettingsInteraction::RemoveSoundFontFolder(idx) => {
                 ctx.config.synth_config.remove_soundfont_folder(idx);
                 ctx.config.save();
-                self.audio_page.mark_needs_refresh();
+                self.piano_sound_page.mark_needs_refresh();
             }
-            SettingsInteraction::SoundFontSelected(idx) => {
-                log::info!("SoundFontSelected: index={}", idx);
-                ctx.config.synth_config.set_soundfont_index(Some(idx));
-                let sf_path = self.audio_page.get_soundfont_path(idx);
-                if let Some(path) = sf_path {
-                    log::info!("Switching to soundfont: {:?}", path);
-                    if !path.exists() {
-                        log::error!("SoundFont file does not exist: {:?}", path);
-                    } else if !ctx.output_manager.is_synth_output() {
-                        log::warn!("Cannot switch soundfont: not connected to synth output");
-                    } else {
-                        ctx.config
-                            .synth_config
-                            .set_soundfont_path(Some(path.clone()));
-                        match ctx.output_manager.switch_soundfont(&path) {
-                            Ok(()) => log::info!("Successfully switched soundfont"),
-                            Err(e) => log::error!("Failed to switch soundfont: {}", e),
-                        }
+            SettingsInteraction::PianoSoundSelect { path, bank, program } => {
+                ctx.config
+                    .set_bank_selection(neothesia_core::config::BankSelectionV1 {
+                        path,
+                        bank,
+                        program,
+                    });
+                ctx.config.save();
+                ctx.output_manager.sync_from_config(&ctx.config);
+            }
+            SettingsInteraction::PianoSoundTone(tone) => {
+                let path = self.ensure_selection(ctx);
+                if let Some(path) = path {
+                    ctx.config.set_tone_for(&path, tone);
+                    ctx.config.save();
+                    let tone = ctx.config.tone_for(&path);
+                    ctx.output_manager.apply_tone(&tone);
+                }
+            }
+            SettingsInteraction::PianoSoundShowAll(show) => {
+                ctx.config.set_show_all_instruments(show);
+                ctx.config.save();
+            }
+            SettingsInteraction::PianoSoundPreview => {
+                if ctx.output_manager.is_previewing() {
+                    ctx.output_manager.cancel_preview();
+                } else if ctx.resume_song.is_none() {
+                    ctx.output_manager.preview();
+                }
+            }
+            SettingsInteraction::PianoSoundImport => self.start_import(),
+            SettingsInteraction::PianoSoundRemove(path) => {
+                let banks = crate::sound::bank::list_banks(
+                    None,
+                    &crate::sound::bank::imported_dir(),
+                    &[],
+                );
+                if let Some(entry) = banks.iter().find(|b| b.path == path) {
+                    if let Err(e) = crate::sound::bank::remove_bank(entry) {
+                        ctx.toast.show(format!("Could not remove: {e}"));
                     }
                 }
-                ctx.config.save();
+                self.piano_sound_page.mark_needs_refresh();
+                ctx.output_manager.sync_from_config(&ctx.config);
             }
             SettingsInteraction::DeviceSettingsChanged(id, settings) => {
                 if id.0 == ::devices::MIC_ID
@@ -199,26 +227,6 @@ impl PlySettingsScene {
                 ctx.config.set_pressure_sensitivity(val);
                 ctx.config.save();
             }
-            SettingsInteraction::PlayNote(key, vel) => {
-                use midi_file::midly::{num::u7, MidiMessage};
-                let message = MidiMessage::NoteOn {
-                    key: u7::new(key),
-                    vel: u7::new(vel),
-                };
-                ctx.output_manager
-                    .connection()
-                    .midi_event(0u8.into(), message);
-            }
-            SettingsInteraction::StopNote(key) => {
-                use midi_file::midly::{num::u7, MidiMessage};
-                let message = MidiMessage::NoteOff {
-                    key: u7::new(key),
-                    vel: u7::new(0),
-                };
-                ctx.output_manager
-                    .connection()
-                    .midi_event(0u8.into(), message);
-            }
             SettingsInteraction::SaveChanges => {
                 ctx.config.save();
             }
@@ -234,6 +242,9 @@ impl PlySettingsScene {
                 }
                 "goto_audio" => {
                     self.settings_nav.current_tab = crate::settings::SettingsTab::Audio;
+                }
+                "goto_piano_sound" => {
+                    self.settings_nav.current_tab = crate::settings::SettingsTab::PianoSound;
                 }
                 "goto_themes" => {
                     self.settings_nav.current_tab = crate::settings::SettingsTab::Themes;
@@ -257,6 +268,65 @@ impl PlySettingsScene {
             log::info!("Selected soundfont folder: {:?}", folder);
             ctx.config.synth_config.add_soundfont_folder(folder);
             ctx.config.save();
+        }
+    }
+
+    /// Makes sure a bank is selected so tone edits have a bank to belong to.
+    fn ensure_selection(&mut self, ctx: &mut MacroquadContext) -> Option<std::path::PathBuf> {
+        if let Some(sel) = ctx.config.bank_selection() {
+            return Some(sel.path.clone());
+        }
+        let path = crate::utils::resources::default_sf2()?;
+        ctx.config
+            .set_bank_selection(neothesia_core::config::BankSelectionV1 {
+                path: path.clone(),
+                bank: 0,
+                program: 0,
+            });
+        Some(path)
+    }
+
+    /// Asks for a file, then copies it into the banks folder on a worker thread.
+    fn start_import(&mut self) {
+        let Some(src) = rfd::FileDialog::new()
+            .add_filter("Sound bank", &["sf2", "sf3", "SF2", "SF3"])
+            .pick_file()
+        else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.import_rx = Some(rx);
+        let spawned = std::thread::Builder::new()
+            .name("bank-import".into())
+            .spawn(move || {
+                let dir = crate::sound::bank::imported_dir();
+                tx.send(crate::sound::bank::import_bank(&src, &dir)).ok();
+            });
+        if spawned.is_err() {
+            self.import_rx = None;
+        }
+    }
+
+    fn poll_import(&mut self, ctx: &mut MacroquadContext) {
+        let Some(rx) = &self.import_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(path)) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                ctx.toast.show(format!("Imported {name}"));
+                self.piano_sound_page.mark_needs_refresh();
+                self.import_rx = None;
+            }
+            Ok(Err(e)) => {
+                ctx.toast.show(format!("Import failed: {e}"));
+                self.import_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.import_rx = None,
         }
     }
 
@@ -288,6 +358,8 @@ impl PlySettingsScene {
 
 impl PlyScene for PlySettingsScene {
     fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
+        self.poll_import(ctx);
+
         if let Some(nav_event) = self.pending_nav_event.take() {
             return Some(nav_event);
         }
@@ -375,6 +447,28 @@ impl PlyScene for PlySettingsScene {
                 mouse_pressed,
                 mouse_down,
             ),
+            crate::settings::SettingsTab::PianoSound => {
+                #[cfg(feature = "synth")]
+                {
+                    self.piano_sound_page.status = ctx.output_manager.bank_status().clone();
+                    self.piano_sound_page.previewing = ctx.output_manager.is_previewing();
+                }
+                // Preview stays off while a song is playing or paused.
+                self.piano_sound_page.can_preview =
+                    ctx.resume_song.is_none() && ctx.output_manager.is_synth_output();
+                self.piano_sound_page.importing = self.import_rx.is_some();
+                self.piano_sound_page.render(
+                    content_x,
+                    content_y,
+                    content_w,
+                    content_h,
+                    &ctx.config,
+                    mouse_x,
+                    mouse_y,
+                    mouse_pressed,
+                    mouse_down,
+                )
+            }
             crate::settings::SettingsTab::Themes => self.themes_page.render(
                 content_x,
                 content_y,
@@ -415,6 +509,9 @@ impl PlyScene for PlySettingsScene {
                 }
                 crate::settings::SettingsTab::Midi => self.midi_page.handle_scroll(mouse_wheel.1),
                 crate::settings::SettingsTab::Audio => self.audio_page.handle_scroll(mouse_wheel.1),
+                crate::settings::SettingsTab::PianoSound => {
+                    self.piano_sound_page.handle_scroll(mouse_wheel.1)
+                }
                 crate::settings::SettingsTab::Themes => {
                     self.themes_page.handle_scroll(mouse_wheel.1)
                 }

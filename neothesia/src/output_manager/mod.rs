@@ -9,8 +9,7 @@ pub use synth_backend::SynthBackend;
 
 use std::{
     fmt::{self, Display, Formatter},
-    fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::Instant,
 };
 
@@ -449,7 +448,7 @@ impl OutputManager {
         let (preset, tone) = match (&path, sel) {
             (Some(p), Some(sel)) => ((sel.bank, sel.program), config.tone_for(p)),
             (None, Some(sel)) => ((0, 0), config.tone_for(&sel.path)),
-            _ => ((0, 0), config.tone_for(std::path::Path::new(""))),
+            _ => ((0, 0), Default::default()),
         };
         self.set_sound(path, preset, &tone);
     }
@@ -643,17 +642,6 @@ impl OutputManager {
         }
     }
 
-    /// Switch to a different SoundFont (kept until the settings page replaces it).
-    #[cfg(feature = "synth")]
-    pub fn switch_soundfont(&mut self, new_path: &Path) -> Result<(), String> {
-        if !self.is_synth_output() {
-            return Err("Cannot switch SoundFont on non-synth output".to_string());
-        }
-        let tone = self.sound.tone;
-        self.set_sound(Some(new_path.to_path_buf()), (0, 0), &tone);
-        Ok(())
-    }
-
     pub fn set_runtime_gain(&mut self, gain: f32) {
         self.runtime_gain = gain.clamp(0.0, 2.0);
     }
@@ -661,62 +649,4 @@ impl OutputManager {
     pub fn runtime_gain(&self) -> f32 {
         self.runtime_gain
     }
-}
-
-/// SoundFont entry with source folder information
-#[derive(Clone, Debug)]
-pub struct SoundFontEntry {
-    pub path: PathBuf,
-    pub folder: PathBuf,
-}
-
-/// Discover all .sf2 files in multiple folders
-pub fn discover_soundfonts(folders: &[PathBuf]) -> Vec<SoundFontEntry> {
-    let mut soundfonts = Vec::new();
-
-    // Iterate through folders in order
-    for folder in folders {
-        if !folder.is_dir() {
-            log::warn!("Skipping non-directory folder: {:?}", folder);
-            continue;
-        }
-
-        let entries = match fs::read_dir(folder) {
-            Ok(entries) => entries,
-            Err(e) => {
-                log::warn!("Failed to read folder {:?}: {}", folder, e);
-                continue;
-            }
-        };
-
-        // Collect all .sf2 files from this folder
-        let mut folder_soundfonts = Vec::new();
-        for entry in entries {
-            let entry = match entry {
-                Ok(e) => e,
-                Err(e) => {
-                    log::warn!("Failed to read entry in {:?}: {}", folder, e);
-                    continue;
-                }
-            };
-
-            let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) == Some("sf2") {
-                folder_soundfonts.push(path);
-            }
-        }
-
-        // Sort files within this folder
-        folder_soundfonts.sort();
-
-        // Create SoundFontEntry for each file with its source folder
-        for path in folder_soundfonts {
-            soundfonts.push(SoundFontEntry {
-                path,
-                folder: folder.clone(),
-            });
-        }
-    }
-
-    soundfonts
 }

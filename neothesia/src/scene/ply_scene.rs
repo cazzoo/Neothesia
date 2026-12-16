@@ -2137,8 +2137,10 @@ pub struct PlyFreeplayScene {
     song: Option<Song>,
     piano_keyboard: PianoKeyboardRenderer,
     mouse_was_pressed: bool,
-    soundfonts: Vec<crate::output_manager::SoundFontEntry>,
-    current_soundfont_index: usize,
+    banks: Vec<crate::sound::bank::BankEntry>,
+    preset_cache: crate::sound::catalog::PresetCache,
+    /// Bank file and preset that sound now.
+    selected: Option<(std::path::PathBuf, (u16, u16))>,
     audio_gain: f32,
     header: Header,
     pending_nav_event: Option<NeothesiaEvent>,
@@ -2159,17 +2161,29 @@ impl PlyFreeplayScene {
 
         let piano_keyboard = PianoKeyboardRenderer::new(layout, &config);
 
-        let soundfont_folders = ctx.config.synth_config.soundfont_folders().clone();
-        let soundfonts = crate::output_manager::discover_soundfonts(&soundfont_folders);
-        let current_soundfont_index = ctx.config.synth_config.soundfont_index().unwrap_or(0);
+        let banks = crate::sound::bank::list_banks(
+            crate::utils::resources::default_sf2().as_deref(),
+            &crate::sound::bank::imported_dir(),
+            ctx.config.synth_config.soundfont_folders(),
+        );
+        // Preset headers are read on workers; Previous/Next wait for them.
+        let mut preset_cache = crate::sound::catalog::PresetCache::new();
+        for b in &banks {
+            preset_cache.request(&b.path);
+        }
+        let selected = ctx
+            .config
+            .bank_selection()
+            .map(|s| (s.path.clone(), (s.bank, s.program)));
         let audio_gain = ctx.config.synth_config.audio_gain();
 
         Self {
             song,
             piano_keyboard,
             mouse_was_pressed: false,
-            soundfonts,
-            current_soundfont_index,
+            banks,
+            preset_cache,
+            selected,
             audio_gain,
             header: {
                 let mut h = Header::new();
@@ -2187,68 +2201,57 @@ impl PlyFreeplayScene {
     }
 
     fn current_soundfont_name(&self) -> String {
-        if let Some(entry) = self.soundfonts.get(self.current_soundfont_index) {
-            let file_name = entry
-                .path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("Unknown");
-            let count = self.soundfonts.len();
-            if count > 0 {
-                format!(
-                    "{} ({} of {})",
-                    file_name,
-                    self.current_soundfont_index + 1,
-                    count
-                )
-            } else {
-                file_name.to_string()
-            }
-        } else {
-            "No SoundFont".to_string()
+        let Some((path, (bank, program))) = &self.selected else {
+            return "Bundled piano".to_string();
+        };
+        let file = path
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Unknown".to_string());
+        let preset = match self.preset_cache.get(path) {
+            Some(Ok(all)) => all
+                .iter()
+                .find(|p| p.bank == *bank && p.program == *program)
+                .map(|p| p.name.clone()),
+            _ => None,
+        };
+        let list = crate::sound::catalog::freeplay_list(&self.banks, &self.preset_cache);
+        let pos = list.iter().position(|(p, _)| p == path);
+        match (preset, pos) {
+            (Some(p), Some(i)) => format!("{file}: {p} ({} of {})", i + 1, list.len()),
+            (Some(p), None) => format!("{file}: {p}"),
+            _ => file,
         }
+    }
+
+    fn step_soundfont(&mut self, delta: i32, ctx: &mut MacroquadContext) {
+        let list = crate::sound::catalog::freeplay_list(&self.banks, &self.preset_cache);
+        let current = self.selected.as_ref().map(|(p, _)| p.as_path());
+        let Some((path, (bank, program))) = crate::sound::catalog::walk_banks(&list, current, delta)
+        else {
+            return;
+        };
+        if !ctx.output_manager.is_synth_output() {
+            log::warn!("Sound bank switching only available with synth output");
+            return;
+        }
+        ctx.config
+            .set_bank_selection(neothesia_core::config::BankSelectionV1 {
+                path: path.clone(),
+                bank,
+                program,
+            });
+        let _ = ctx.config.save();
+        ctx.output_manager.sync_from_config(&ctx.config);
+        self.selected = Some((path, (bank, program)));
     }
 
     fn previous_soundfont(&mut self, ctx: &mut MacroquadContext) {
-        if self.soundfonts.is_empty() {
-            return;
-        }
-        let count = self.soundfonts.len();
-        let new_index = if self.current_soundfont_index == 0 {
-            count - 1
-        } else {
-            self.current_soundfont_index - 1
-        };
-        self.switch_to_soundfont_index(new_index, ctx);
+        self.step_soundfont(-1, ctx);
     }
 
     fn next_soundfont(&mut self, ctx: &mut MacroquadContext) {
-        if self.soundfonts.is_empty() {
-            return;
-        }
-        let count = self.soundfonts.len();
-        let new_index = (self.current_soundfont_index + 1) % count;
-        self.switch_to_soundfont_index(new_index, ctx);
-    }
-
-    fn switch_to_soundfont_index(&mut self, index: usize, ctx: &mut MacroquadContext) {
-        if let Some(entry) = self.soundfonts.get(index) {
-            self.current_soundfont_index = index;
-
-            if !ctx.output_manager.is_synth_output() {
-                log::warn!("SoundFont switching only available with synth output");
-                return;
-            }
-
-            if let Err(e) = ctx.output_manager.switch_soundfont(&entry.path) {
-                log::error!("Failed to switch SoundFont: {}", e);
-            }
-            ctx.config
-                .synth_config
-                .set_soundfont_path(Some(entry.path.clone()));
-            ctx.config.synth_config.set_soundfont_index(Some(index));
-            let _ = ctx.config.save();
-        }
+        self.step_soundfont(1, ctx);
     }
 
     fn decrease_audio_gain(&mut self, ctx: &mut MacroquadContext) {
@@ -2444,6 +2447,8 @@ impl PlyFreeplayScene {
 impl PlyScene for PlyFreeplayScene {
     fn update(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent> {
         use midi_file::midly::MidiMessage;
+
+        self.preset_cache.poll();
 
         if let Some(event) = self.pending_nav_event.take() {
             return Some(event);

@@ -7,6 +7,7 @@ pub enum SettingsTab {
     Devices,
     Midi,
     Audio,
+    PianoSound,
     Themes,
     Folders,
 }
@@ -18,6 +19,7 @@ impl SettingsTab {
             SettingsTab::Devices => "Devices",
             SettingsTab::Midi => "MIDI Setup",
             SettingsTab::Audio => "Audio",
+            SettingsTab::PianoSound => "Piano sound",
             SettingsTab::Themes => "Themes",
             SettingsTab::Folders => "Library Management",
         }
@@ -29,6 +31,7 @@ impl SettingsTab {
             SettingsTab::Devices => "⌨",
             SettingsTab::Midi => "🎹",
             SettingsTab::Audio => "🔊",
+            SettingsTab::PianoSound => "🎶",
             SettingsTab::Themes => "🎨",
             SettingsTab::Folders => "📚",
         }
@@ -40,6 +43,7 @@ impl SettingsTab {
             SettingsTab::Devices,
             SettingsTab::Midi,
             SettingsTab::Audio,
+            SettingsTab::PianoSound,
             SettingsTab::Themes,
             SettingsTab::Folders,
         ]
