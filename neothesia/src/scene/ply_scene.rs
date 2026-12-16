@@ -461,6 +461,9 @@ pub struct PlyPlayingScene {
     lesson: Option<LessonRun>,
     /// (pitch, song time) of every key press, for run recording; saved when the song ends.
     presses: Vec<(u8, f32)>,
+    /// Set when the player seeks, loops, changes speed or toggles wait mode mid-run: the
+    /// recorded run is then saved untimed and ignored by the analysis.
+    run_disturbed: bool,
 }
 
 /// Lesson rung state: which hand is scored and the presses recorded so far.
@@ -528,6 +531,7 @@ impl PlyPlayingScene {
             lumi_overlay: (None, None, None),
             lesson: None,
             presses: Vec::new(),
+            run_disturbed: false,
         }
     }
 
@@ -604,6 +608,7 @@ impl PlyPlayingScene {
         scene.wait_mode = wait_mode;
         scene.song.config.wait_mode = wait_mode;
         scene.playback_time = resume_time;
+        scene.run_disturbed = resume_time > 0.0;
         scene.paused = true; // Start paused, user can unpause when ready
         scene
     }
@@ -650,6 +655,7 @@ impl PlyPlayingScene {
     }
 
     fn set_percentage(&mut self, p: f32) {
+        self.run_disturbed = true;
         self.playback_time = p.clamp(0.0, 1.0) * self.song_length;
     }
 
@@ -898,7 +904,8 @@ impl PlyPlayingScene {
         // The offset is in real seconds; song time runs at the playback speed.
         let current_time_secs =
             self.playback_time + (time_offset_secs * self.speed_multiplier() as f64) as f32;
-        let timing_window = Duration::from_millis(200);
+        let timing_window =
+            Duration::from_secs_f32(crate::coach::recorder::hit_window_song_secs(self.speed_multiplier()));
 
         for midi_note in waterfall.notes().inner().iter() {
             if midi_note.note != pressed_note {
@@ -995,17 +1002,16 @@ impl PlyPlayingScene {
         };
         // A drill's time 0 is the start of its passage in the song.
         let offset = self.lesson.as_ref().map_or(0.0, |l| l.play.time_offset);
-        let expected: Vec<(f32, u8, crate::course::Hand)> = self
-            .song
-            .file
-            .tracks
-            .iter()
-            .flat_map(|t| t.notes.iter())
-            .filter(|n| self.lesson.as_ref().is_none_or(|l| l.play.is_scored(n)))
-            .map(|n| (n.start.as_secs_f32() + offset, n.note, crate::coach::hand_for(n, map)))
-            .collect();
+        let expected = crate::coach::recorder::expected_notes(
+            &self.song.file.tracks,
+            &self.song.config,
+            &ctx.config.piano_range(),
+            |n| self.lesson.as_ref().is_none_or(|l| l.play.is_scored(n)),
+            map,
+            offset,
+        );
         let presses: Vec<(u8, f32)> = self.presses.iter().map(|(p, t)| (*p, *t + offset)).collect();
-        let timed = !self.wait_mode;
+        let timed = crate::coach::recorder::run_timed(self.wait_mode, self.run_disturbed);
         let run = crate::coach::recorder::build_run(&key, self.speed_multiplier, timed, &expected, &presses);
         if let Err(e) = ctx.song_library_db.save_run(&run) {
             log::warn!("Could not save run: {e}");
@@ -1407,11 +1413,13 @@ impl PlyPlayingScene {
         let mut cx = bar_x + 12.0;
 
         if !locked && mx >= cx && mx <= cx + btn_h && my >= btn_y && my <= btn_y + btn_h {
+            self.run_disturbed = true;
             self.speed_multiplier = (self.speed_multiplier - 0.1).max(0.0);
             return None;
         }
 
         if !locked && mx >= cx + 62.0 && mx <= cx + 62.0 + btn_h && my >= btn_y && my <= btn_y + btn_h {
+            self.run_disturbed = true;
             self.speed_multiplier = (self.speed_multiplier + 0.1).max(0.0);
             return None;
         }
@@ -1433,6 +1441,7 @@ impl PlyPlayingScene {
 
         let wait_w = 50.0;
         if !locked && mx >= cx && mx <= cx + wait_w {
+            self.run_disturbed = true;
             self.wait_mode = !self.wait_mode;
             self.song.config.wait_mode = self.wait_mode;
             if !self.wait_mode {
@@ -1445,6 +1454,7 @@ impl PlyPlayingScene {
 
         let loop_w = 50.0;
         if !locked && mx >= cx && mx <= cx + loop_w {
+            self.run_disturbed = true;
             self.looper_active = !self.looper_active;
             if self.looper_active {
                 let start = if self.looper_start > 0.0 {
@@ -1868,9 +1878,11 @@ impl PlyPlayingScene {
         let speed_x = start_x;
 
         if mx >= speed_x + 50.0 && mx <= speed_x + 85.0 && my >= 3.0 && my <= 27.0 {
+            self.run_disturbed = true;
             self.speed_multiplier = (self.speed_multiplier - 0.1).max(0.0);
         }
         if mx >= speed_x + 135.0 && mx <= speed_x + 170.0 && my >= 3.0 && my <= 27.0 {
+            self.run_disturbed = true;
             self.speed_multiplier = (self.speed_multiplier + 0.1).max(0.0);
         }
 
@@ -1897,6 +1909,7 @@ impl PlyPlayingScene {
         // Looper toggle
         rx -= btn_size;
         if mx >= rx && mx <= rx + btn_size && my >= 0.0 && my <= btn_size {
+            self.run_disturbed = true;
             self.looper_active = !self.looper_active;
             if self.looper_active && self.looper_start == 0.0 && self.looper_end == 0.0 {
                 self.looper_start = self.playback_time.max(0.0);
@@ -1907,6 +1920,7 @@ impl PlyPlayingScene {
         // Wait mode toggle
         rx -= btn_size;
         if mx >= rx && mx <= rx + btn_size && my >= 0.0 && my <= btn_size {
+            self.run_disturbed = true;
             self.wait_mode = !self.wait_mode;
             self.song.config.wait_mode = self.wait_mode;
         }
@@ -2017,9 +2031,11 @@ impl PlyScene for PlyPlayingScene {
         // Arrow keys: speed adjustment
         let rung_locked = self.lesson.is_some();
         if !rung_locked && is_key_pressed(KeyCode::Up) {
+            self.run_disturbed = true;
             self.speed_multiplier = (self.speed_multiplier + 0.1).max(0.0);
         }
         if !rung_locked && is_key_pressed(KeyCode::Down) {
+            self.run_disturbed = true;
             self.speed_multiplier = (self.speed_multiplier - 0.1).max(0.0);
         }
 
@@ -2092,6 +2108,7 @@ impl PlyScene for PlyPlayingScene {
                 && self.playback_time > self.looper_end
                 && self.looper_end > self.looper_start
             {
+                self.run_disturbed = true;
                 self.playback_time = self.looper_start;
             }
         }

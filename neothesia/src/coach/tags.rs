@@ -104,13 +104,19 @@ pub fn tag_notes(notes: &[(f32, u8, Hand)], bars: &BarMap) -> Vec<Vec<&'static s
         }
     }
 
-    // Both hands sounding within 50 ms of each other.
+    // Both hands sounding within 50 ms of each other: sorted sweep with a moving window
+    // over the other hand's onsets, O(n log n) overall (the sorts dominate).
+    let mut lo = 0;
     for &i in &by_hand[0] {
-        for &j in &by_hand[1] {
-            if (notes[i].0 - notes[j].0).abs() <= SIMULTANEOUS_S {
-                hands_together[i] = true;
-                hands_together[j] = true;
-            }
+        let t = notes[i].0;
+        while lo < by_hand[1].len() && notes[by_hand[1][lo]].0 < t - SIMULTANEOUS_S {
+            lo += 1;
+        }
+        let mut k = lo;
+        while k < by_hand[1].len() && notes[by_hand[1][k]].0 <= t + SIMULTANEOUS_S {
+            hands_together[i] = true;
+            hands_together[by_hand[1][k]] = true;
+            k += 1;
         }
     }
 
@@ -235,6 +241,40 @@ mod tests {
         let tags = tag_notes(&notes, &bars());
         assert!(has(&tags, 0, "repeated_notes") && has(&tags, 2, "repeated_notes"));
         assert!(!has(&tags, 3, "repeated_notes") && !has(&tags, 5, "repeated_notes"));
+    }
+
+    #[test]
+    fn tagging_scales_to_large_scores() {
+        // 10 000 notes per hand, all within reach of the other hand's window: the old
+        // pairwise check needed 100 M comparisons, the sweep needs a few thousand.
+        let mut notes = Vec::new();
+        for i in 0..10_000 {
+            let t = i as f32 * 0.01;
+            notes.push((t, 60 + (i % 12) as u8, Hand::Right));
+            notes.push((t + 0.001, 40 + (i % 12) as u8, Hand::Left));
+        }
+        let start = std::time::Instant::now();
+        let tags = tag_notes(&notes, &bars());
+        let took = start.elapsed();
+        assert_eq!(tags.len(), 20_000);
+        assert!(tags.iter().all(|t| t.contains(&"hands_together")));
+        assert!(took.as_secs() < 5, "tagging took {took:?}");
+    }
+
+    #[test]
+    fn hands_together_matches_pairwise_definition() {
+        let notes = [
+            (0.0, 60, Hand::Right),
+            (0.049, 48, Hand::Left),
+            (0.2, 60, Hand::Right),
+            (0.26, 48, Hand::Left),
+            (0.4, 62, Hand::Right),
+        ];
+        let tags = tag_notes(&notes, &bars());
+        let expect = [true, true, false, false, false];
+        for (i, e) in expect.iter().enumerate() {
+            assert_eq!(has(&tags, i, "hands_together"), *e, "note {i}");
+        }
     }
 
     #[test]

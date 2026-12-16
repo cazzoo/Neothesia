@@ -276,7 +276,7 @@ impl PracticeScene {
         let courses = load_all_courses();
         let progress: Vec<LessonProgress> =
             load_progress(ctx, &courses).into_iter().flatten().collect();
-        let weak = crate::coach::advice::weak_tag_names(&ctx.song_library_db);
+        let weak = crate::coach::advice::weak_tag_names(&ctx.song_library_db, &courses);
         let plan = todays_practice(&courses, &progress, &weak, today());
         let items = plan
             .into_iter()

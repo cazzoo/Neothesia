@@ -262,7 +262,7 @@ impl LessonScene {
                 speed: rung.speed,
                 label,
                 song_key: match &s.drill {
-                    Some(d) => d.song_path.to_string_lossy().into_owned(),
+                    Some(d) => crate::coach::recorder::drill_key(&d.song_path.to_string_lossy()),
                     None => format!("lesson:{}/{}", s.course.id, s.lesson_id),
                 },
                 time_offset: s.drill.as_ref().map_or(0.0, |d| d.offset_secs),

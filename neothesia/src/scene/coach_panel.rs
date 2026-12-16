@@ -71,14 +71,15 @@ impl CoachPanel {
             .iter()
             .map(|t| {
                 let lesson_title = t
-                    .lesson
-                    .as_ref()
-                    .and_then(|(c, l)| courses.iter().find(|x| &x.id == c)?.lesson(l))
+                    .lessons
+                    .iter()
+                    .filter_map(|(c, l)| courses.iter().find(|x| &x.id == c)?.lesson(l))
                     .map(|l| l.title.clone())
-                    .unwrap_or_default();
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 TechniqueRow {
                     text: technique_text(t.tag.tag),
-                    lesson: t.lesson.clone(),
+                    lesson: t.lessons.first().cloned(),
                     lesson_title,
                 }
             })
@@ -164,7 +165,7 @@ mod tests {
             }],
             techniques: vec![TechniqueAdvice {
                 tag: WeakTag { tag: "chord", error_rate: 0.4, notes: 40 },
-                lesson: None,
+                lessons: Vec::new(),
             }],
         };
         let panel = CoachPanel::new(&advice, &[]).unwrap();

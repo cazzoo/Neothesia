@@ -1,13 +1,17 @@
 //! Weakness analysis over recorded runs. Pure: no I/O, no clocks.
 
 use crate::coach::bars::BarMap;
-use crate::coach::recorder::RunRecord;
+use crate::coach::recorder::{is_song_key, RunRecord, DRILL_PREFIX};
 use crate::coach::tags::tag_notes;
 use crate::course::model::TECHNIQUE_TAGS;
 use crate::course::progress::{is_unlocked, LessonProgress};
 use crate::course::smf::Hand;
 use crate::course::Course;
 use std::collections::BTreeMap;
+use std::rc::Rc;
+
+/// Tags of each note of a run, aligned with `run.notes`; shared between analyses.
+pub type NoteTags = Rc<[Vec<&'static str>]>;
 
 /// Timed runs considered for section analysis, and the minimum needed.
 const SECTION_RUNS: usize = 5;
@@ -51,9 +55,28 @@ impl Count {
     }
 }
 
-/// Weak passages of one song from its runs (newest first, as `recent_runs` returns them).
+/// Weak passages of one song from its runs (newest first, as `recent_runs` returns them),
+/// tagging each run itself.
 pub fn weak_sections(runs: &[RunRecord], bars: &BarMap) -> Vec<WeakSection> {
-    let timed: Vec<&RunRecord> = runs.iter().filter(|r| r.timed).take(SECTION_RUNS).collect();
+    weak_sections_with(runs, bars, |run| {
+        let input: Vec<(f32, u8, Hand)> =
+            run.notes.iter().map(|n| (n.time_s, n.pitch, n.hand)).collect();
+        tag_notes(&input, bars).into()
+    })
+}
+
+/// As `weak_sections`, with the tags supplied by `tags_for` (so they can be computed once
+/// and shared). Only runs of the song itself count: drill and lesson runs are ignored.
+pub fn weak_sections_with(
+    runs: &[RunRecord],
+    bars: &BarMap,
+    tags_for: impl Fn(&RunRecord) -> NoteTags,
+) -> Vec<WeakSection> {
+    let timed: Vec<&RunRecord> = runs
+        .iter()
+        .filter(|r| r.timed && is_song_key(&r.song_key))
+        .take(SECTION_RUNS)
+        .collect();
     if timed.len() < MIN_SECTION_RUNS {
         return Vec::new();
     }
@@ -64,10 +87,8 @@ pub fn weak_sections(runs: &[RunRecord], bars: &BarMap) -> Vec<WeakSection> {
     let mut bar_tags: BTreeMap<u32, BTreeMap<&'static str, u32>> = BTreeMap::new();
     let mut bar_hands: BTreeMap<u32, [u32; 2]> = BTreeMap::new();
     for run in &timed {
-        let input: Vec<(f32, u8, Hand)> =
-            run.notes.iter().map(|n| (n.time_s, n.pitch, n.hand)).collect();
-        let tags = tag_notes(&input, bars);
-        for (note, note_tags) in run.notes.iter().zip(tags) {
+        let tags = tags_for(run);
+        for (note, note_tags) in run.notes.iter().zip(tags.iter()) {
             let bar = bars.bar_at(note.time_s);
             let c = per_bar.entry(bar).or_default();
             c.notes += 1;
@@ -75,7 +96,7 @@ pub fn weak_sections(runs: &[RunRecord], bars: &BarMap) -> Vec<WeakSection> {
             if note.outcome.is_error() {
                 c.errors += 1;
                 total.errors += 1;
-                for t in note_tags {
+                for t in note_tags.iter().copied() {
                     *bar_tags.entry(bar).or_default().entry(t).or_insert(0) += 1;
                 }
                 bar_hands.entry(bar).or_default()[matches!(note.hand, Hand::Left) as usize] += 1;
@@ -157,21 +178,25 @@ fn tag_order(tag: &str) -> usize {
     TECHNIQUE_TAGS.iter().position(|t| *t == tag).unwrap_or(usize::MAX)
 }
 
-/// Weak techniques over the player's newest timed runs of all songs (newest first).
+/// Weak techniques over the player's newest timed runs of all songs (newest first); drill
+/// runs are ignored, lesson runs count.
 /// `tags_for` gives the tags of each note of a run, aligned with `run.notes`.
 pub fn weak_tags(
     runs: &[RunRecord],
-    tags_for: impl Fn(&RunRecord) -> Vec<Vec<&'static str>>,
+    tags_for: impl Fn(&RunRecord) -> NoteTags,
 ) -> Vec<WeakTag> {
     let mut overall = Count::default();
     let mut per_tag: BTreeMap<&'static str, Count> = BTreeMap::new();
-    for run in runs.iter().filter(|r| r.timed).take(TAG_RUNS) {
+    for run in runs
+        .iter()
+        .filter(|r| r.timed && !r.song_key.starts_with(DRILL_PREFIX))
+        .take(TAG_RUNS) {
         let tags = tags_for(run);
-        for (note, note_tags) in run.notes.iter().zip(tags) {
+        for (note, note_tags) in run.notes.iter().zip(tags.iter()) {
             let error = note.outcome.is_error();
             overall.notes += 1;
             overall.errors += error as u32;
-            for t in note_tags {
+            for t in note_tags.iter().copied() {
                 let c = per_tag.entry(t).or_default();
                 c.notes += 1;
                 c.errors += error as u32;
@@ -242,7 +267,7 @@ pub fn section_trend(runs: &[RunRecord], bars: &BarMap, section: (u32, u32)) -> 
     let (first, last) = (section.0.min(section.1), section.0.max(section.1));
     runs.iter()
         .rev()
-        .filter(|r| r.timed)
+        .filter(|r| r.timed && is_song_key(&r.song_key))
         .filter_map(|run| {
             let (mut notes, mut errors) = (0u32, 0u32);
             for n in &run.notes {
@@ -395,8 +420,37 @@ mod tests {
             r.notes
                 .iter()
                 .map(|n| if n.pitch >= 72 { vec!["leap"] } else { vec!["chord"] })
-                .collect()
+                .collect::<Vec<_>>()
+                .into()
         })
+    }
+
+    fn with_key(mut runs: Vec<RunRecord>, key: &str) -> Vec<RunRecord> {
+        for r in &mut runs {
+            r.song_key = key.into();
+        }
+        runs
+    }
+
+    #[test]
+    fn drill_and_lesson_runs_do_not_feed_song_analysis() {
+        let bad = |b: u32, _| b == 5;
+        for key in ["drill:s", "lesson:c/l"] {
+            let r = with_key(runs(5, bad), key);
+            assert!(weak_sections(&r, &bars()).is_empty(), "{key}");
+            assert!(section_trend(&r, &bars(), (5, 5)).is_empty(), "{key}");
+        }
+        // Drill runs in front of real runs are skipped, not counted in the 5-run window.
+        let mut mixed = with_key(runs(5, |_, _| false), "drill:s");
+        mixed.extend(runs(5, bad));
+        assert_eq!(weak_sections(&mixed, &bars()).len(), 1);
+    }
+
+    #[test]
+    fn weak_tags_ignore_drills_but_keep_lessons() {
+        let many = runs(5, |_, i| i % 2 == 1);
+        assert!(tagged(&with_key(many.clone(), "drill:s")).is_empty());
+        assert_eq!(tagged(&with_key(many, "lesson:c/l")).len(), 1);
     }
 
     #[test]

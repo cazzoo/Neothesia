@@ -87,34 +87,28 @@ impl BarMap {
         Self::new(file.tempo_track.pulses_per_quarter_note(), &tempos, &sigs)
     }
 
+    /// Segment before partition index `n` (segments are sorted; the first one is the fallback).
+    fn tempo_seg(&self, n: usize) -> &TempoSeg {
+        &self.tempos[n.saturating_sub(1)]
+    }
+
+    fn sig_seg(&self, n: usize) -> &SigSeg {
+        &self.sigs[n.saturating_sub(1)]
+    }
+
     fn pulses_to_secs(&self, pulse: f64) -> f64 {
-        let seg = self
-            .tempos
-            .iter()
-            .rev()
-            .find(|s| s.pulse as f64 <= pulse)
-            .unwrap_or(&self.tempos[0]);
+        let seg = self.tempo_seg(self.tempos.partition_point(|s| s.pulse as f64 <= pulse));
         seg.secs + (pulse - seg.pulse as f64) / self.ppq * seg.us_per_quarter as f64 / 1e6
     }
 
     fn secs_to_pulses(&self, secs: f64) -> f64 {
-        let seg = self
-            .tempos
-            .iter()
-            .rev()
-            .find(|s| s.secs <= secs)
-            .unwrap_or(&self.tempos[0]);
+        let seg = self.tempo_seg(self.tempos.partition_point(|s| s.secs <= secs));
         seg.pulse as f64 + (secs - seg.secs) * 1e6 / seg.us_per_quarter as f64 * self.ppq
     }
 
     fn bar_start_pulse(&self, bar: u32) -> f64 {
         let bar = bar.max(1);
-        let seg = self
-            .sigs
-            .iter()
-            .rev()
-            .find(|s| s.bar <= bar)
-            .unwrap_or(&self.sigs[0]);
+        let seg = self.sig_seg(self.sigs.partition_point(|s| s.bar <= bar));
         seg.pulse as f64 + (bar - seg.bar) as f64 * seg.pulses_per_bar as f64
     }
 
@@ -124,24 +118,14 @@ impl BarMap {
             return 1;
         }
         let pulse = self.secs_to_pulses(t as f64);
-        let seg = self
-            .sigs
-            .iter()
-            .rev()
-            .find(|s| s.pulse as f64 <= pulse)
-            .unwrap_or(&self.sigs[0]);
+        let seg = self.sig_seg(self.sigs.partition_point(|s| s.pulse as f64 <= pulse));
         let bars = ((pulse - seg.pulse as f64) / seg.pulses_per_bar as f64).floor().max(0.0);
         seg.bar + bars as u32
     }
 
     /// Tempo in beats per minute (quarter notes) at song time `secs`.
     pub fn bpm_at(&self, secs: f32) -> f32 {
-        let seg = self
-            .tempos
-            .iter()
-            .rev()
-            .find(|s| s.secs <= secs as f64)
-            .unwrap_or(&self.tempos[0]);
+        let seg = self.tempo_seg(self.tempos.partition_point(|s| s.secs <= secs as f64));
         (60_000_000.0 / seg.us_per_quarter as f64) as f32
     }
 
@@ -162,9 +146,26 @@ impl BarMap {
     }
 }
 
+/// The bar map of a lesson: constant `bpm` and `beats_per_bar` quarter-note beats.
+pub fn lesson_bar_map(bpm: f32, beats_per_bar: u8) -> BarMap {
+    let us = if bpm.is_finite() && bpm > 0.0 { (60_000_000.0 / bpm as f64) as u32 } else { DEFAULT_TEMPO };
+    BarMap::new(480, &[(0, us)], &[(0, beats_per_bar.max(1), 4)])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lesson_map_uses_own_tempo_and_meter() {
+        let b = lesson_bar_map(60.0, 3);
+        assert_eq!(b.bar_at(2.9), 1);
+        assert_eq!(b.bar_at(3.0), 2);
+        // 60 BPM: an eighth is 0.5 s, so 0.5 is on the grid but not at the 120 BPM map.
+        assert!(b.is_on_eighth_grid(0.5, 0.04));
+        assert!(!BarMap::new(480, &[], &[]).is_on_eighth_grid(0.6, 0.04));
+        assert!(!b.is_on_eighth_grid(0.6, 0.04));
+    }
 
     #[test]
     fn bars_default_4_4_120() {

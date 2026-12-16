@@ -9,6 +9,76 @@ use crate::song_library::database::{Result, SqliteSongRepository};
 
 /// The "Okay" timing window: a hit later or earlier than this counts as an error.
 pub const OKAY_WINDOW_MS: f32 = 200.0;
+/// Window (song seconds) inside which a press hits an expected note at `speed`: constant in
+/// real time, so a slow run is no more forgiving than full speed. Used by live scoring,
+/// lesson rungs and the run recorder alike. Exactly 0.2 s at 1.0x.
+pub fn hit_window_song_secs(speed: f32) -> f32 {
+    let speed = if speed.is_finite() && speed > 0.0 { speed } else { 1.0 };
+    OKAY_WINDOW_MS / 1000.0 * speed
+}
+
+/// Run key of a passage drill on the song at `song_path`.
+pub fn drill_key(song_path: &str) -> String {
+    format!("{DRILL_PREFIX}{song_path}")
+}
+
+pub const DRILL_PREFIX: &str = "drill:";
+pub const LESSON_PREFIX: &str = "lesson:";
+
+/// Is `key` a plain song (not a lesson or drill)? Only these feed a song's section analysis.
+pub fn is_song_key(key: &str) -> bool {
+    !key.starts_with(DRILL_PREFIX) && !key.starts_with(LESSON_PREFIX)
+}
+
+/// A run counts as timed only when it was played straight through: not in wait mode, and
+/// without seeking, looping or a speed change (`disturbed`).
+pub fn run_timed(wait_mode: bool, disturbed: bool) -> bool {
+    !wait_mode && !disturbed
+}
+
+/// Notes the player is meant to play in a normal run: interactive channels (never the
+/// drum channel 9) inside the keyboard `range`, accepted by `scored`; same-pitch notes
+/// starting within 10 ms (doubled parts) count once. Times get `offset` added; sorted by time.
+pub fn expected_notes(
+    tracks: &[MidiTrack],
+    config: &crate::song::SongConfig,
+    range: &std::ops::RangeInclusive<u8>,
+    scored: impl Fn(&MidiNote) -> bool,
+    map: Option<(usize, usize)>,
+    offset: f32,
+) -> Vec<(f32, u8, Hand)> {
+    let interactive = |n: &MidiNote| {
+        n.channel != 9
+            && config
+                .tracks
+                .iter()
+                .find(|t| t.track_id == n.track_id)
+                .and_then(|t| t.channels.iter().find(|c| c.channel == n.channel))
+                .is_none_or(|c| c.interactive)
+    };
+    let mut all: Vec<(f32, u8, Hand)> = tracks
+        .iter()
+        .flat_map(|t| t.notes.iter())
+        .filter(|n| interactive(n) && range.contains(&n.note) && scored(n))
+        .map(|n| (n.start.as_secs_f32(), n.note, hand_for(n, map)))
+        .collect();
+    all.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.total_cmp(&b.0)));
+    let mut out: Vec<(f32, u8, Hand)> = Vec::with_capacity(all.len());
+    for n in all {
+        match out.last() {
+            Some(prev) if prev.1 == n.1 && n.0 - prev.0 <= DOUBLED_NOTE_SECS => {}
+            _ => out.push(n),
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for n in &mut out {
+        n.0 += offset;
+    }
+    out
+}
+
+/// Same-pitch notes starting this close together are one expectation.
+const DOUBLED_NOTE_SECS: f32 = 0.010;
 /// A wrong key within this many seconds of an expected note counts against it.
 const WRONG_NEAR_SECS: f32 = 0.3;
 /// Runs kept per song key.
@@ -41,7 +111,7 @@ pub struct NoteRecord {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunRecord {
-    /// Song path, or "lesson:<course>/<lesson>".
+    /// Song path, "lesson:<course>/<lesson>", or "drill:<song path>".
     pub song_key: String,
     pub started_at: i64,
     pub speed: f32,
@@ -120,7 +190,7 @@ pub fn build_run(
     presses: &[(u8, f32)],
 ) -> RunRecord {
     let speed = if speed.is_finite() && speed > 0.0 { speed } else { 1.0 };
-    let window = OKAY_WINDOW_MS / 1000.0 * speed;
+    let window = hit_window_song_secs(speed);
     let mut rec = RunRecorder::new(song_key, speed, timed);
     let mut order: Vec<usize> = (0..expected.len()).collect();
     order.sort_by(|a, b| expected[*a].0.total_cmp(&expected[*b].0));
@@ -241,11 +311,11 @@ impl SqliteSongRepository {
         )
     }
 
-    /// The newest `n` timed runs over all songs, newest first.
+    /// The newest `n` timed runs over all songs and lessons (drills excluded), newest first.
     pub fn recent_timed_runs_all(&self, n: usize) -> Result<Vec<RunRecord>> {
         self.load_runs(
             "SELECT id, song_key, started_at, speed, timed FROM runs WHERE timed = 1
-             ORDER BY started_at DESC, id DESC LIMIT ?1",
+             AND song_key NOT LIKE 'drill:%' ORDER BY started_at DESC, id DESC LIMIT ?1",
             params![n as i64],
         )
     }
@@ -308,6 +378,110 @@ mod tests {
             track_id,
             track_color_id: 0,
         }
+    }
+
+    fn mnote(pitch: u8, track: usize, channel: u8, start_ms: u64) -> MidiNote {
+        MidiNote {
+            start: Duration::from_millis(start_ms),
+            channel,
+            ..note(pitch, track)
+        }
+    }
+
+    fn song_config(tracks: &[MidiTrack]) -> crate::song::SongConfig {
+        crate::song::SongConfig {
+            tracks: tracks
+                .iter()
+                .map(|t| crate::song::TrackConfig {
+                    track_id: t.track_id,
+                    channels: [0u8, 1, 9]
+                        .iter()
+                        .map(|&channel| crate::song::ChannelConfig {
+                            channel,
+                            mode: crate::song::ChannelMode::Listen,
+                            active: true,
+                            interactive: channel != 9 && !(t.track_id == 2 && channel == 1),
+                        })
+                        .collect(),
+                    visible: true,
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn track(id: usize, notes: Vec<MidiNote>) -> MidiTrack {
+        MidiTrack {
+            notes: notes.into(),
+            events: Vec::new().into(),
+            track_id: id,
+            track_color_id: 0,
+            programs: Vec::new().into(),
+            has_drums: false,
+            has_other_than_drums: true,
+        }
+    }
+
+    #[test]
+    fn expected_notes_only_what_the_player_plays() {
+        let tracks = vec![
+            track(
+                0,
+                vec![
+                    mnote(60, 0, 0, 0),
+                    mnote(36, 0, 9, 0),     // drum channel
+                    mnote(100, 0, 0, 500),  // outside the range
+                    mnote(62, 0, 0, 1000),
+                ],
+            ),
+            // Doubles the melody 4 ms late: one expectation.
+            track(1, vec![mnote(60, 1, 0, 4), mnote(64, 1, 0, 2000)]),
+            // Channel 1 of track 2 is not interactive.
+            track(2, vec![mnote(65, 2, 1, 3000)]),
+        ];
+        let cfg = song_config(&tracks);
+        let got = expected_notes(&tracks, &cfg, &(48..=84), |_| true, None, 0.0);
+        let pitches: Vec<u8> = got.iter().map(|n| n.1).collect();
+        assert_eq!(pitches, vec![60, 62, 64]);
+        // Same pitch further apart than 10 ms stays two notes; offset shifts times.
+        let tracks = vec![track(0, vec![mnote(60, 0, 0, 0), mnote(60, 0, 0, 100)])];
+        let cfg = song_config(&tracks);
+        let got = expected_notes(&tracks, &cfg, &(48..=84), |_| true, None, 1.0);
+        assert_eq!(got.len(), 2);
+        assert!((got[0].0 - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn expected_notes_respects_scored_filter() {
+        let tracks = vec![track(0, vec![mnote(60, 0, 0, 0)]), track(1, vec![mnote(48, 1, 0, 0)])];
+        let cfg = song_config(&tracks);
+        let got = expected_notes(&tracks, &cfg, &(21..=108), |n| n.track_id == 1, None, 0.0);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].1, 48);
+    }
+
+    #[test]
+    fn disturbed_runs_are_not_timed() {
+        assert!(run_timed(false, false));
+        assert!(!run_timed(true, false));
+        assert!(!run_timed(false, true));
+    }
+
+    #[test]
+    fn song_keys_exclude_drills_and_lessons() {
+        assert!(is_song_key("/songs/a.mid"));
+        assert!(!is_song_key(&drill_key("/songs/a.mid")));
+        assert!(!is_song_key("lesson:c/l"));
+    }
+
+    #[test]
+    fn recorded_window_matches_live_window_at_speed() {
+        let window = hit_window_song_secs(0.5);
+        assert!((window - 0.1).abs() < 1e-6);
+        let hit = build_run("s", 0.5, true, &[(1.0, 60, Hand::Right)], &[(60, 1.0 + window - 0.005)]);
+        assert!(!hit.notes[0].outcome.is_error());
+        let late = build_run("s", 0.5, true, &[(1.0, 60, Hand::Right)], &[(60, 1.0 + window + 0.005)]);
+        assert!(late.notes[0].outcome.is_error());
     }
 
     #[test]
@@ -381,6 +555,29 @@ mod tests {
         let conn = repo.connection().unwrap();
         let notes: i64 = conn.query_row("SELECT COUNT(*) FROM run_notes", [], |r| r.get(0)).unwrap();
         assert_eq!(notes, 21);
+    }
+
+    #[test]
+    fn drill_runs_have_their_own_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = SqliteSongRepository::new(dir.path().join("t.db")).unwrap();
+        let save = |key: &str, i: i64| {
+            let mut r = RunRecorder::new(key, 1.0, true);
+            r.expect(0.0, 60, Hand::Right);
+            let mut run = r.finish();
+            run.started_at = 1000 + i;
+            repo.save_run(&run).unwrap();
+        };
+        for i in 0..3 {
+            save("/s/a.mid", i);
+        }
+        for i in 0..25 {
+            save(&drill_key("/s/a.mid"), 10 + i);
+        }
+        assert_eq!(repo.recent_runs("/s/a.mid", 100).unwrap().len(), 3);
+        assert_eq!(repo.recent_runs(&drill_key("/s/a.mid"), 100).unwrap().len(), KEEP_RUNS);
+        // Drills stay out of the cross-song timed history used for weak techniques.
+        assert_eq!(repo.recent_timed_runs_all(100).unwrap().len(), 3);
     }
 
     #[test]

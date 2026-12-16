@@ -13,12 +13,7 @@ pub use lesson_scene::LessonScene;
 /// Same as the "Okay" timing window used for songs at normal speed.
 pub const HIT_WINDOW_SECS: f32 = 0.2;
 
-/// The hit window in song seconds at `speed`: constant in real time, so a slow rung is
-/// no more forgiving than the song at full speed. Exactly `HIT_WINDOW_SECS` at 1.0.
-pub fn hit_window_song_secs(speed: f32) -> f32 {
-    let speed = if speed.is_finite() && speed > 0.0 { speed } else { 1.0 };
-    HIT_WINDOW_SECS * speed
-}
+pub use crate::coach::recorder::hit_window_song_secs;
 
 fn track_active(active: Hands, rh_track: usize, lh_track: usize, track_id: usize) -> bool {
     match active {
@@ -108,16 +103,16 @@ pub struct LessonPlay {
     pub speed: f32,
     /// "Rung 3/6 · 70 % speed · Right hand"
     pub label: String,
-    /// Run-recording key: "lesson:<course>/<lesson>", or the song path for a drill.
+    /// Run-recording key: "lesson:<course>/<lesson>", or "drill:<song path>" for a drill.
     pub song_key: String,
     /// Song seconds the lesson's time 0 sits at in the recorded song (0 outside drills).
     pub time_offset: f32,
 }
 
 impl LessonPlay {
-    /// A drill on a song passage (recorded under the song's own key).
+    /// A drill on a song passage (recorded under its own "drill:<song>" key).
     pub fn is_drill(&self) -> bool {
-        !self.song_key.starts_with("lesson:")
+        self.song_key.starts_with(crate::coach::recorder::DRILL_PREFIX)
     }
 
     pub fn is_scored(&self, note: &MidiNote) -> bool {
