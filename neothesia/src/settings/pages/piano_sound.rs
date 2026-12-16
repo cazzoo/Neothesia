@@ -305,6 +305,22 @@ impl PianoSoundPage {
         None
     }
 
+    /// Bank and preset the Preview button plays: the highlighted bank with the selected
+    /// preset when it is the selected bank, else its first listed instrument.
+    fn preview_target(&self, config: &Config) -> Option<(PathBuf, (u16, u16))> {
+        let path = self.highlighted.clone()?;
+        let entry = self.banks.iter().find(|b| b.path == path)?;
+        if self.row_state(entry) != BankRowState::Normal {
+            return None;
+        }
+        if let Some(sel) = config.bank_selection().filter(|s| s.path == path) {
+            return Some((path, (sel.bank, sel.program)));
+        }
+        let (presets, _) = self.preset_rows(entry, config.sound().show_all_instruments)?;
+        let first = presets.first()?;
+        Some((path, (first.bank, first.program)))
+    }
+
     fn preset_rows(&self, entry: &BankEntry, show_all: bool) -> Option<(Vec<PresetInfo>, bool)> {
         match self.cache.get(&entry.path) {
             Some(Ok(all)) => Some(piano_presets(all, show_all)),
@@ -628,8 +644,12 @@ impl PianoSoundPage {
         // Preview + status line
         let preview_y = y + 56.0;
         let preview_label = if self.previewing { "■ Stop preview" } else { "▶ Preview" };
-        if self.button(preview_label, row_x, preview_y, 150.0, self.can_preview, mx, my, mouse_pressed) {
-            interaction = SettingsInteraction::PianoSoundPreview;
+        let target = self.preview_target(config);
+        let can = self.can_preview && target.is_some();
+        if self.button(preview_label, row_x, preview_y, 150.0, can, mx, my, mouse_pressed)
+            && let Some((path, preset)) = target
+        {
+            interaction = SettingsInteraction::PianoSoundPreview { path, preset };
         }
         let status = match &self.status {
             _ if !self.can_preview => "Preview is off while a song is playing".to_string(),

@@ -127,6 +127,10 @@ pub enum SynthEvent {
     SwapBank(Option<Box<BankPayload>>, (u16, u16)),
     /// Same bank, different preset.
     SelectPreset(u16, u16),
+    /// Preview on channel 15: with a bank it is added temporarily, without one the chosen font is used.
+    PreviewStart(Option<Box<BankPayload>>, (u16, u16)),
+    /// Silences channel 15, drops the temporary preview bank and restores channel 15.
+    PreviewEnd,
     SetTone {
         reverb: ReverbSetting,
         tuning: Box<[f64; 128]>,
@@ -162,6 +166,16 @@ impl SynthOutputConnection {
 
     pub fn select_preset(&self, preset: (u16, u16)) {
         self.tx.send(SynthEvent::SelectPreset(preset.0, preset.1)).ok();
+    }
+
+    pub fn start_preview(&self, bank: Option<BankPayload>, preset: (u16, u16)) {
+        self.tx
+            .send(SynthEvent::PreviewStart(bank.map(Box::new), preset))
+            .ok();
+    }
+
+    pub fn end_preview(&self) {
+        self.tx.send(SynthEvent::PreviewEnd).ok();
     }
 
     pub fn set_tone(&self, reverb: ReverbSetting, tuning: [f64; 128], trim: f32) {
@@ -274,6 +288,8 @@ mod oxi_engine {
         default: Option<(oxisynth::SoundFontId, Presets)>,
         chosen: Option<(oxisynth::SoundFontId, Presets)>,
         chosen_preset: (u16, u16),
+        /// Font added only for a preview of a bank that is not the chosen one.
+        preview_font: Option<oxisynth::SoundFontId>,
         router: ChannelRouter,
         held: Vec<(u8, u8)>,
         tuning: Option<[f64; 128]>,
@@ -317,6 +333,7 @@ mod oxi_engine {
                 default: None,
                 chosen: None,
                 chosen_preset: (0, 0),
+                preview_font: None,
                 router: ChannelRouter::new((0, 0), Box::new(|_, _| false)),
                 held: Vec::new(),
                 tuning: None,
@@ -358,11 +375,12 @@ mod oxi_engine {
                 .or(self.default.as_ref())
                 .map(|c| c.1.clone())
                 .unwrap_or_default();
-            self.router = ChannelRouter::new(
+            // Per-channel programs survive a swap; they resolve against the new font.
+            self.router.reconfigure(
                 self.chosen_preset,
                 Box::new(move |bank, program| presets.contains(&(bank, program))),
             );
-            for (channel, target) in self.router.reset() {
+            for (channel, target) in self.router.targets() {
                 self.select(channel, target);
             }
             self.apply_tuning();
@@ -426,6 +444,40 @@ mod oxi_engine {
             self.rebuild();
         }
 
+        fn end_preview(&mut self) {
+            self.synth
+                .send_event(oxisynth::MidiEvent::AllSoundOff {
+                    channel: crate::sound::router::PREVIEW_CHANNEL,
+                })
+                .ok();
+            if let Some(id) = self.preview_font.take() {
+                self.discard(id);
+            }
+            let target = self.router.targets()[crate::sound::router::PREVIEW_CHANNEL as usize].1;
+            self.select(crate::sound::router::PREVIEW_CHANNEL, target);
+        }
+
+        fn start_preview(&mut self, bank: Option<Box<BankPayload>>, preset: (u16, u16)) {
+            self.end_preview();
+            let id = match bank {
+                Some(bank) => {
+                    let id = self.synth.add_font(bank.font, false);
+                    self.preview_font = Some(id);
+                    Some(id)
+                }
+                None => self.font_id(FontPick::Chosen),
+            };
+            let Some(id) = id else { return };
+            let ch = crate::sound::router::PREVIEW_CHANNEL;
+            if self
+                .synth
+                .select_program(ch, id, preset.0 as u32, preset.1 as u8)
+                .is_err()
+            {
+                self.synth.select_program(ch, id, 0, 0).ok();
+            }
+        }
+
         fn track(&mut self, event: &oxisynth::MidiEvent) {
             use oxisynth::MidiEvent as E;
             match *event {
@@ -456,6 +508,7 @@ mod oxi_engine {
                 oxisynth::MidiEvent::SystemReset => {
                     self.held.clear();
                     self.synth.send_event(event).ok();
+                    self.router.reset();
                     self.rebuild();
                 }
                 event => {
@@ -478,6 +531,8 @@ mod oxi_engine {
                     self.chosen_preset = (bank, program);
                     self.rebuild();
                 }
+                SynthEvent::PreviewStart(bank, preset) => self.start_preview(bank, preset),
+                SynthEvent::PreviewEnd => self.end_preview(),
                 SynthEvent::SetTone {
                     reverb: ReverbSetting { roomsize, damp, width, level },
                     tuning,
@@ -555,6 +610,8 @@ fn fluidsynth_adapter<'a>(
                 SynthEvent::SetDefaultBank(_)
                 | SynthEvent::SwapBank(..)
                 | SynthEvent::SelectPreset(..)
+                | SynthEvent::PreviewStart(..)
+                | SynthEvent::PreviewEnd
                 | SynthEvent::SetTone { .. } => {}
                 SynthEvent::Midi(e) => match e {
                     oxisynth::MidiEvent::NoteOn { channel, key, vel } => {

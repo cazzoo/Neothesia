@@ -123,7 +123,8 @@ pub fn read_presets(path: &Path) -> Result<Vec<PresetInfo>, String> {
         if &hdr[0..4] == b"LIST" && size >= 4 {
             f.read_exact(&mut ch[0..4]).map_err(io_err)?;
             if &ch[0..4] == b"pdta" {
-                return read_pdta(&mut f, pos + 12, pos + 8 + size);
+                // A corrupt size must not reach past the file (it bounds later allocations).
+                return read_pdta(&mut f, pos + 12, (pos + 8 + size).min(file_len));
             }
         }
         pos = next;
@@ -238,6 +239,23 @@ mod tests {
 
     fn p(bank: u16, program: u16, name: &str) -> PresetInfo {
         PresetInfo { name: name.into(), bank, program }
+    }
+
+    #[test]
+    fn corrupt_chunk_sizes_are_capped_at_file_length() {
+        let mut data = Vec::new();
+        data.extend_from_slice(b"RIFF");
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(b"sfbk");
+        data.extend_from_slice(b"LIST");
+        data.extend_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+        data.extend_from_slice(b"pdta");
+        data.extend_from_slice(b"phdr");
+        data.extend_from_slice(&(38u32 * 100_000_000).to_le_bytes());
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("bad.sf2");
+        std::fs::write(&f, data).unwrap();
+        assert_eq!(read_presets(&f).unwrap_err(), "corrupt preset header");
     }
 
     #[test]

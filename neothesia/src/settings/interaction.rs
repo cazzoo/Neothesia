@@ -16,7 +16,11 @@ pub enum SettingsInteraction {
     },
     PianoSoundImport,
     PianoSoundRemove(PathBuf),
-    PianoSoundPreview,
+    /// Preview the highlighted bank and preset without changing the saved selection.
+    PianoSoundPreview {
+        path: PathBuf,
+        preset: (u16, u16),
+    },
     PianoSoundShowAll(bool),
     PianoSoundTone(neothesia_core::config::ToneV1),
     DeviceSettingsChanged(DeviceId, DeviceSettings),

@@ -19,12 +19,14 @@ pub struct ProgramTarget {
 pub struct ChannelRouter {
     chosen: (u16, u16),
     chosen_has: Box<dyn Fn(u16, u16) -> bool + Send>,
+    /// Last ProgramChange seen per channel (`None`: the chosen preset).
+    programs: [Option<u8>; 16],
 }
 
 impl ChannelRouter {
     /// `chosen_has(bank, program)` reports whether the chosen font has that preset.
     pub fn new(chosen: (u16, u16), chosen_has: Box<dyn Fn(u16, u16) -> bool + Send>) -> Self {
-        Self { chosen, chosen_has }
+        Self { chosen, chosen_has, programs: [None; 16] }
     }
 
     fn chosen_target(&self) -> ProgramTarget {
@@ -44,33 +46,51 @@ impl ChannelRouter {
         ProgramTarget { font, bank: 128, program: 0 }
     }
 
-    /// Initial target of every channel: the chosen preset, drums on channel 9.
-    pub fn reset(&mut self) -> Vec<(u8, ProgramTarget)> {
-        (0..16u8)
-            .map(|ch| {
-                let t = if ch == DRUM_CHANNEL {
-                    self.drums()
-                } else {
-                    self.chosen_target()
-                };
-                (ch, t)
-            })
-            .collect()
-    }
-
-    pub fn program_change(&mut self, ch: u8, program: u8) -> ProgramTarget {
+    fn target_for(&self, ch: u8, program: Option<u8>) -> ProgramTarget {
         if ch == DRUM_CHANNEL {
             return self.drums();
         }
-        if ch == PREVIEW_CHANNEL || program <= 7 {
-            return self.chosen_target();
+        match program {
+            Some(p) if ch != PREVIEW_CHANNEL && p > 7 => {
+                let font = if (self.chosen_has)(0, p as u16) {
+                    FontPick::Chosen
+                } else {
+                    FontPick::Default
+                };
+                ProgramTarget { font, bank: 0, program: p as u32 }
+            }
+            _ => self.chosen_target(),
         }
-        let font = if (self.chosen_has)(0, program as u16) {
-            FontPick::Chosen
-        } else {
-            FontPick::Default
-        };
-        ProgramTarget { font, bank: 0, program: program as u32 }
+    }
+
+    /// Current target of every channel, keeping each channel's last program.
+    pub fn targets(&self) -> Vec<(u8, ProgramTarget)> {
+        (0..16u8)
+            .map(|ch| (ch, self.target_for(ch, self.programs[ch as usize])))
+            .collect()
+    }
+
+    /// The chosen preset or its font changed: keep the programs, change what they resolve to.
+    pub fn reconfigure(
+        &mut self,
+        chosen: (u16, u16),
+        chosen_has: Box<dyn Fn(u16, u16) -> bool + Send>,
+    ) {
+        self.chosen = chosen;
+        self.chosen_has = chosen_has;
+    }
+
+    /// Forgets every channel's program: all channels play the chosen preset, drums on channel 9.
+    pub fn reset(&mut self) -> Vec<(u8, ProgramTarget)> {
+        self.programs = [None; 16];
+        self.targets()
+    }
+
+    pub fn program_change(&mut self, ch: u8, program: u8) -> ProgramTarget {
+        if let Some(slot) = self.programs.get_mut(ch as usize) {
+            *slot = Some(program);
+        }
+        self.target_for(ch, Some(program))
     }
 }
 
@@ -132,5 +152,20 @@ mod tests {
         // Preview channel always the chosen preset.
         let t = r.program_change(15, 40);
         assert_eq!(t, ProgramTarget { font: FontPick::Chosen, bank: 8, program: 2 });
+    }
+
+    #[test]
+    fn router_keeps_programs_across_reconfigure() {
+        let mut r = router(|_, p| p == 40);
+        r.program_change(3, 40);
+        r.program_change(4, 41); // not in the chosen font
+        r.reconfigure((0, 1), Box::new(|_, _| false));
+        let t = r.targets();
+        assert_eq!(t[3].1, ProgramTarget { font: FontPick::Default, bank: 0, program: 40 });
+        assert_eq!(t[4].1, ProgramTarget { font: FontPick::Default, bank: 0, program: 41 });
+        assert_eq!(t[0].1, ProgramTarget { font: FontPick::Chosen, bank: 0, program: 1 });
+        // A reset forgets them.
+        let t = r.reset();
+        assert_eq!(t[3].1, ProgramTarget { font: FontPick::Chosen, bank: 0, program: 1 });
     }
 }

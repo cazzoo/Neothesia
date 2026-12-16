@@ -108,11 +108,11 @@ impl PlySettingsScene {
                 ctx.config.set_show_all_instruments(show);
                 ctx.config.save();
             }
-            SettingsInteraction::PianoSoundPreview => {
+            SettingsInteraction::PianoSoundPreview { path, preset } => {
                 if ctx.output_manager.is_previewing() {
                     ctx.output_manager.cancel_preview();
                 } else if ctx.resume_song.is_none() {
-                    ctx.output_manager.preview();
+                    ctx.output_manager.preview(path, preset);
                 }
             }
             SettingsInteraction::PianoSoundImport => self.start_import(),

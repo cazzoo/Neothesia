@@ -24,6 +24,28 @@ pub fn swap_sequence(held: &[(u8, u8)]) -> Vec<SynthCmd> {
     cmds
 }
 
+/// How a preview reaches the bank the user highlighted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreviewTarget {
+    /// The highlighted bank is the one already playing: only select the preset on channel 15.
+    Active((u16, u16)),
+    /// Load the bank first and add it to the synth for the preview only.
+    Load(std::path::PathBuf, (u16, u16)),
+}
+
+/// `active` is the path of the bank that currently sounds (the chosen one, else the bundled one).
+pub fn preview_target(
+    highlighted: &std::path::Path,
+    preset: (u16, u16),
+    active: Option<&std::path::Path>,
+) -> PreviewTarget {
+    if active == Some(highlighted) {
+        PreviewTarget::Active(preset)
+    } else {
+        PreviewTarget::Load(highlighted.to_path_buf(), preset)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PreviewEvent {
     pub at_secs: f64,
@@ -81,6 +103,22 @@ mod tests {
     #[test]
     fn swap_sequence_without_held_still_silences() {
         assert_eq!(swap_sequence(&[]).len(), 32);
+    }
+
+    #[test]
+    fn preview_target_decision() {
+        use std::path::Path;
+        let a = Path::new("/banks/a.sf2");
+        let b = Path::new("/banks/b.sf2");
+        assert_eq!(preview_target(a, (0, 1), Some(a)), PreviewTarget::Active((0, 1)));
+        assert_eq!(
+            preview_target(b, (8, 2), Some(a)),
+            PreviewTarget::Load(b.to_path_buf(), (8, 2))
+        );
+        assert_eq!(
+            preview_target(a, (0, 0), None),
+            PreviewTarget::Load(a.to_path_buf(), (0, 0))
+        );
     }
 
     #[test]

@@ -182,10 +182,6 @@ impl Config {
         self.synth_config.soundfont_path()
     }
 
-    pub fn set_soundfont_path(&mut self, soundfont_path: Option<PathBuf>) {
-        self.synth_config.set_soundfont_path(soundfont_path);
-    }
-
     pub fn output(&self) -> Option<&str> {
         self.devices.output.as_deref()
     }
@@ -341,6 +337,7 @@ impl Config {
             }
             SynthConfig::V2(v2) => v2.velocity_enabled = enabled,
         }
+        self.sound.default_touch = if enabled { TouchV1::Normal } else { TouchV1::Fixed };
         if let Some(path) = self.sound.selection.as_ref().map(|s| s.path.clone()) {
             let mut tone = self.tone_for(&path);
             tone.touch = if enabled { TouchV1::Normal } else { TouchV1::Fixed };
@@ -369,7 +366,10 @@ impl Config {
             .tones
             .get(&model::tone_key(bank_path))
             .copied()
-            .unwrap_or_default()
+            .unwrap_or(ToneV1 {
+                touch: self.sound.default_touch,
+                ..ToneV1::default()
+            })
     }
 
     pub fn set_tone_for(&mut self, bank_path: &Path, mut tone: ToneV1) {
@@ -383,8 +383,7 @@ impl Config {
     pub fn touch(&self) -> TouchV1 {
         match self.bank_selection() {
             Some(sel) => self.tone_for(&sel.path).touch,
-            None if self.synth_config.velocity_enabled() => TouchV1::Normal,
-            None => TouchV1::Fixed,
+            None => self.sound.default_touch,
         }
     }
 
@@ -727,6 +726,15 @@ mod tests {
         // No soundfont: the legacy flag still decides.
         let none = parse(r#"(synth: V2(soundfont_folders: [], velocity_enabled: false))"#);
         assert_eq!(none.touch(), TouchV1::Fixed);
+    }
+
+    #[test]
+    fn legacy_fixed_touch_survives_first_bank_pick() {
+        let mut cfg = parse(r#"(synth: V2(soundfont_folders: [], velocity_enabled: false))"#);
+        assert_eq!(cfg.touch(), TouchV1::Fixed);
+        cfg.set_bank_selection(BankSelectionV1 { path: PathBuf::from("/a/x.sf2"), bank: 0, program: 0 });
+        assert_eq!(cfg.touch(), TouchV1::Fixed);
+        assert_eq!(cfg.tone_for(Path::new("/a/x.sf2")).touch, TouchV1::Fixed);
     }
 
     #[test]

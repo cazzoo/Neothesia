@@ -153,7 +153,14 @@ struct SoundState {
     tone: neothesia_core::config::ToneV1,
     status: BankStatus,
     preview: Option<PreviewRun>,
+    /// Loads the highlighted bank for a preview (separate from the chosen bank's loader).
+    preview_loader: crate::sound::loader::BankLoader,
+    /// A preview waiting for its bank to load.
+    preview_wait: Option<(PathBuf, (u16, u16))>,
 }
+
+#[cfg(feature = "synth")]
+const PREVIEW_TAIL_SECS: f64 = 1.0;
 
 #[cfg(feature = "synth")]
 struct PreviewRun {
@@ -174,6 +181,8 @@ impl SoundState {
             tone: Default::default(),
             status: BankStatus::Idle,
             preview: None,
+            preview_loader: Default::default(),
+            preview_wait: None,
         }
     }
 }
@@ -412,7 +421,7 @@ impl OutputManager {
     #[cfg(feature = "synth")]
     fn reload_sound(&mut self) {
         self.sound.loaded = None;
-        self.sound.preview = None;
+        self.cancel_preview();
         match self.sound.default_path.clone() {
             Some(path) => self.sound.default_loader.request(path),
             None => log::warn!("No bundled sound bank found"),
@@ -531,13 +540,32 @@ impl OutputManager {
         &self.sound.status
     }
 
-    /// Plays the preview phrase on channel 15, scheduled from `update`.
+    /// Plays the preview phrase of `preset` from the bank at `path` on channel 15.
+    /// The saved selection does not change. A bank that is not the active one is loaded
+    /// in the background and added to the synth for the preview only.
     #[cfg(feature = "synth")]
-    pub fn preview(&mut self) {
+    pub fn preview(&mut self, path: PathBuf, preset: (u16, u16)) {
         if self.keyboard_connection.as_ref().and_then(|c| c.synth()).is_none() {
             return;
         }
-        self.stop_preview();
+        self.cancel_preview();
+        let active = self.sound.loaded.clone().or_else(|| self.sound.default_path.clone());
+        match crate::sound::engine::preview_target(&path, preset, active.as_deref()) {
+            crate::sound::engine::PreviewTarget::Active(preset) => {
+                if let Some(c) = self.keyboard_connection.as_ref().and_then(|c| c.synth()) {
+                    c.start_preview(None, preset);
+                }
+                self.begin_preview_run();
+            }
+            crate::sound::engine::PreviewTarget::Load(path, preset) => {
+                self.sound.preview_wait = Some((path.clone(), preset));
+                self.sound.preview_loader.request(path);
+            }
+        }
+    }
+
+    #[cfg(feature = "synth")]
+    fn begin_preview_run(&mut self) {
         self.sound.preview = Some(PreviewRun {
             start: Instant::now(),
             events: crate::sound::engine::preview_schedule(),
@@ -547,7 +575,23 @@ impl OutputManager {
 
     #[cfg(feature = "synth")]
     pub fn is_previewing(&self) -> bool {
-        self.sound.preview.is_some()
+        self.sound.preview.is_some() || self.sound.preview_wait.is_some()
+    }
+
+    /// A key played by the user (mouse or on-screen): applies the bank's Touch and ends
+    /// any running preview, like a key from a MIDI device.
+    pub fn play_player_note(
+        &mut self,
+        touch: neothesia_core::config::TouchV1,
+        channel: u8,
+        message: MidiMessage,
+    ) {
+        #[cfg(feature = "synth")]
+        if matches!(message, MidiMessage::NoteOn { .. }) {
+            self.cancel_preview();
+        }
+        let message = crate::device_routing::touch_adjusted(touch, message);
+        self.connection().midi_event(channel.into(), message);
     }
 
     pub fn stop_preview(&self) {
@@ -569,7 +613,19 @@ impl OutputManager {
     #[cfg(feature = "synth")]
     pub fn cancel_preview(&mut self) {
         self.stop_preview();
-        self.sound.preview = None;
+        self.sound.preview_wait = None;
+        self.sound.preview_loader.cancel();
+        if self.sound.preview.take().is_some() {
+            self.end_synth_preview();
+        }
+    }
+
+    /// Drops the temporary preview bank and restores channel 15.
+    #[cfg(feature = "synth")]
+    fn end_synth_preview(&self) {
+        if let Some(c) = self.keyboard_connection.as_ref().and_then(|c| c.synth()) {
+            c.end_preview();
+        }
     }
 
     /// Drives background loads and the preview schedule; call once per frame.
@@ -594,6 +650,20 @@ impl OutputManager {
                     }
                 }
                 Err(e) => log::error!("Could not load {path:?}: {e}"),
+            }
+        }
+        if let Some((path, result)) = self.sound.preview_loader.poll() {
+            match (result, self.sound.preview_wait.take()) {
+                (Ok(bank), Some((want, preset))) if want == path => {
+                    if let Some(c) = self.keyboard_connection.as_ref().and_then(|c| c.synth()) {
+                        c.start_preview(Some(bank.keyboard), preset);
+                    }
+                    self.begin_preview_run();
+                }
+                (Err(e), Some((want, _))) if want == path => {
+                    log::error!("Could not load {path:?} for preview: {e}");
+                }
+                (_, other) => self.sound.preview_wait = other,
             }
         }
         if let Some((path, result)) = self.sound.bank_loader.poll() {
@@ -626,7 +696,9 @@ impl OutputManager {
             due.push(*ev);
             run.next += 1;
         }
-        let done = run.next >= run.events.len();
+        // Let the last notes ring out before the temporary bank goes away.
+        let tail = run.events.last().map_or(0.0, |e| e.at_secs) + PREVIEW_TAIL_SECS;
+        let done = run.next >= run.events.len() && elapsed >= tail;
         if let Some(conn) = self.keyboard_connection.as_ref() {
             for ev in due {
                 let msg = if ev.vel == 0 {
@@ -639,6 +711,7 @@ impl OutputManager {
         }
         if done {
             self.sound.preview = None;
+            self.end_synth_preview();
         }
     }
 

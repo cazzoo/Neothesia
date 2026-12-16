@@ -430,6 +430,9 @@ pub struct PlyPlayingScene {
     song_length: f32,
     lead_in: f32,
 
+    // The song's ProgramChange events, forwarded to the synth as playback passes them
+    programs: crate::sound::song_program::ProgramForwarder,
+
     // Waterfall audio tracking
     active_waterfall_notes: std::collections::HashSet<u8>,
 
@@ -467,6 +470,19 @@ impl PlyPlayingScene {
         }
         let song_length = last_note_end + lead_in;
 
+        let programs = crate::sound::song_program::ProgramForwarder::new(
+            song.file
+                .tracks
+                .iter()
+                .flat_map(|t| t.programs.iter())
+                .map(|p| crate::sound::song_program::ProgramAt {
+                    time: p.timestamp.as_secs_f32(),
+                    channel: p.channel,
+                    program: p.program,
+                })
+                .collect(),
+        );
+
         let playback = crate::common::PlaybackSettings::from(session);
         let mut song = song;
         song.config.wait_mode = playback.wait_mode;
@@ -493,6 +509,7 @@ impl PlyPlayingScene {
             waiting_for_notes: std::collections::HashSet::new(),
             song_length,
             lead_in,
+            programs,
             active_waterfall_notes: std::collections::HashSet::new(),
             live_score: LiveScoreTracker::new().with_total_notes(total_notes_in_song),
             effects: EffectsManager::new(),
@@ -1953,6 +1970,16 @@ impl PlyScene for PlyPlayingScene {
             }
         }
 
+        // Song ProgramChange events reach the synth's router (it keeps piano programs on the chosen piano).
+        if ctx.output_manager.is_synth_output() {
+            for (channel, program) in self.programs.advance(self.playback_time, self.is_seeking) {
+                ctx.output_manager.connection().midi_event(
+                    channel.into(),
+                    MidiMessage::ProgramChange { program: program.into() },
+                );
+            }
+        }
+
         if let Some(waterfall) = &mut self.waterfall {
             waterfall.update(self.playback_time);
 
@@ -2021,8 +2048,7 @@ impl PlyScene for PlyPlayingScene {
                             vel: u7::new(100),
                         };
                         ctx.output_manager
-                            .connection()
-                            .midi_event(0u8.into(), message);
+                            .play_player_note(ctx.config.touch(), 0, message);
                     }
                 }
             } else if !mouse_down && self.mouse_was_pressed {
@@ -2037,8 +2063,7 @@ impl PlyScene for PlyPlayingScene {
                             vel: u7::new(0),
                         };
                         ctx.output_manager
-                            .connection()
-                            .midi_event(0u8.into(), message);
+                            .play_player_note(ctx.config.touch(), 0, message);
                     }
                 }
             } else if mouse_down && self.mouse_was_pressed {
@@ -2052,8 +2077,7 @@ impl PlyScene for PlyPlayingScene {
                             vel: u7::new(100),
                         };
                         ctx.output_manager
-                            .connection()
-                            .midi_event(0u8.into(), message);
+                            .play_player_note(ctx.config.touch(), 0, message);
                     }
                 }
             }
@@ -2502,8 +2526,7 @@ impl PlyScene for PlyFreeplayScene {
                             vel: midi_file::midly::num::u7::new(100),
                         };
                         ctx.output_manager
-                            .connection()
-                            .midi_event(0u8.into(), message);
+                            .play_player_note(ctx.config.touch(), 0, message);
                     }
                 }
             } else if !mouse_down && self.mouse_was_pressed {
@@ -2518,8 +2541,7 @@ impl PlyScene for PlyFreeplayScene {
                             vel: midi_file::midly::num::u7::new(0),
                         };
                         ctx.output_manager
-                            .connection()
-                            .midi_event(0u8.into(), message);
+                            .play_player_note(ctx.config.touch(), 0, message);
                     }
                 }
             } else if mouse_down && self.mouse_was_pressed {
@@ -2533,8 +2555,7 @@ impl PlyScene for PlyFreeplayScene {
                             vel: midi_file::midly::num::u7::new(100),
                         };
                         ctx.output_manager
-                            .connection()
-                            .midi_event(0u8.into(), message);
+                            .play_player_note(ctx.config.touch(), 0, message);
                     }
                 }
             }

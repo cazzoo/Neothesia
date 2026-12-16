@@ -206,17 +206,6 @@ impl SynthConfig {
         }
     }
 
-    pub fn set_soundfont_path(&mut self, path: Option<PathBuf>) {
-        match self {
-            SynthConfig::V1(v1) => {
-                let mut v2 = SynthConfigV2::from(v1.clone());
-                v2.soundfont_path = path;
-                *self = SynthConfig::V2(v2);
-            }
-            SynthConfig::V2(v2) => v2.soundfont_path = path,
-        }
-    }
-
     pub fn soundfont_folders(&self) -> &Vec<PathBuf> {
         match self {
             SynthConfig::V1(_v1) => {
@@ -274,24 +263,6 @@ impl SynthConfig {
                 *self = SynthConfig::V2(v2);
             }
             SynthConfig::V2(v2) => v2.soundfont_folders = folders,
-        }
-    }
-
-    pub fn soundfont_index(&self) -> Option<usize> {
-        match self {
-            SynthConfig::V1(_) => None,
-            SynthConfig::V2(v2) => v2.soundfont_index,
-        }
-    }
-
-    pub fn set_soundfont_index(&mut self, index: Option<usize>) {
-        match self {
-            SynthConfig::V1(v1) => {
-                let mut v2 = SynthConfigV2::from(v1.clone());
-                v2.soundfont_index = index;
-                *self = SynthConfig::V2(v2);
-            }
-            SynthConfig::V2(v2) => v2.soundfont_index = index,
         }
     }
 
@@ -882,6 +853,9 @@ pub struct SoundConfigV1 {
     pub tones: BTreeMap<String, ToneV1>,
     #[serde(default)]
     pub show_all_instruments: bool,
+    /// Touch of a bank that has no tone yet: carries the legacy velocity flag.
+    #[serde(default)]
+    pub default_touch: TouchV1,
 }
 
 pub fn tone_key(path: &Path) -> String {
@@ -891,7 +865,14 @@ pub fn tone_key(path: &Path) -> String {
 impl SoundConfigV1 {
     /// Builds the initial sound settings from the legacy synth section.
     pub fn migrate_from(synth: &SynthConfig) -> Self {
-        let mut out = Self::default();
+        let mut out = Self {
+            default_touch: if synth.velocity_enabled() {
+                TouchV1::Normal
+            } else {
+                TouchV1::Fixed
+            },
+            ..Self::default()
+        };
         if let Some(path) = synth.soundfont_path() {
             out.selection = Some(BankSelectionV1 {
                 path: path.clone(),
@@ -899,11 +880,7 @@ impl SoundConfigV1 {
                 program: 0,
             });
             let tone = ToneV1 {
-                touch: if synth.velocity_enabled() {
-                    TouchV1::Normal
-                } else {
-                    TouchV1::Fixed
-                },
+                touch: out.default_touch,
                 ..ToneV1::default()
             };
             out.tones.insert(tone_key(path), tone);

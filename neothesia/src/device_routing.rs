@@ -34,7 +34,10 @@ pub fn route(
             let kind = if from_mic { DeviceKind::Microphone } else { DeviceKind::Midi };
             Routed {
                 to_scene: Some((*channel, *message)),
-                to_synth: game_sound.then_some((*channel, *message)),
+                // The player's keys always use the chosen piano: a keyboard's own
+                // ProgramChange must not switch the instrument.
+                to_synth: (game_sound && !matches!(message, MidiMessage::ProgramChange { .. }))
+                    .then_some((*channel, *message)),
                 toast: None,
                 to_lumi: false,
                 time_offset_secs: crate::mic_filter::timing_offset_secs(kind, mic_latency_ms),
@@ -109,6 +112,18 @@ mod tests {
         assert_eq!(touch_adjusted(TouchV1::Normal, on(40)), on(40));
         let off = MidiMessage::NoteOff { key: u7::new(60), vel: u7::new(0) };
         assert_eq!(touch_adjusted(TouchV1::Fixed, off), off);
+    }
+
+    #[test]
+    fn keyboard_program_change_is_not_forwarded_to_synth() {
+        let ev = DeviceEvent::Midi {
+            device: DeviceId("P".into()),
+            channel: 0,
+            message: MidiMessage::ProgramChange { program: u7::new(40) },
+        };
+        let r = route(&ev, &settings(true), 0.0);
+        assert!(r.to_synth.is_none());
+        assert!(r.to_scene.is_some());
     }
 
     #[test]
