@@ -11,3 +11,5 @@ fake = []
 midi-io.workspace = true
 midi-file.workspace = true
 log.workspace = true
+pitch-detection = "0.3"
+cpal.workspace = true

@@ -863,9 +863,11 @@ checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 name = "devices"
 version = "0.1.0"
 dependencies = [
+ "cpal",
  "log",
  "midi-file",
  "midi-io",
+ "pitch-detection",
 ]
 
 [[package]]
@@ -2452,6 +2454,15 @@ dependencies = [
  "atomic-waker",
  "fastrand",
  "futures-io",
+]
+
+[[package]]
+name = "pitch-detection"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e086e70dfcfd46cd6097c501a66fb07cd73ee8c27844b0941d9b2b3e43dfbf92"
+dependencies = [
+ "rustfft",
 ]
 
 [[package]]

@@ -1,4 +1,5 @@
 mod backend;
+pub mod mic;
 mod manager;
 mod types;
 
