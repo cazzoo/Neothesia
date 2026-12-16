@@ -16,8 +16,10 @@ One local progression engine fed by events the game already produces (run finish
 - Notes: +1 XP per 20 notes hit.
 - Lesson: 20 XP per new star earned (only stars above previous best), +10 for a review run with ≥ 1 star.
 - Today's practice finished: +50. Section improved: +100 (once per section). Challenges/achievements: their reward.
-- Anti-grind: per song key per local day, plays 1–3 earn 100 %, 4–6 earn 50 %, 7+ earn 10 % of play/notes XP. Lessons are exempt.
-- Level curve: XP to go from level n to n+1 = 100 + 50·(n−1) (level 1→2 = 100, 2→3 = 150, …). Level shown with a bar on the main menu.
+- Anti-grind (soft): per song key per local day, plays 1–3 earn 100 %, 4–6 earn 50 %, 7+ earn 25 % of play/notes XP. Lessons and drills are exempt. Real playing always earns XP — progress never stops.
+- Level curve: XP to go from level n to n+1 = min(100 + 50·(n−1), 1000) (level 1→2 = 100, 2→3 = 150, …, capped at 1000 from level 19). The cap keeps levels arriving at a steady pace for long-time players (about one level per 2–3 days of regular 20-minute practice) instead of slowing to a crawl. No level cap.
+- Daily first play: +25 XP for the first real run of each local day (a small, always-available reward for coming back).
+- The main menu shows the level bar with "N XP to level L+1"; the score screen shows XP earned this run and the bar filling.
 
 ### Daily streak
 - A day "counts" (local calendar day) when the player has ≥ 5 minutes of active playing that day, or finishes Today's practice.
@@ -66,6 +68,9 @@ Leaderboards, friends, sharing (step 6); cosmetic unlocks/shop; notifications ou
 
 ## Left to the builder
 Exact achievement ids/names/copy, toast visuals, calendar colours, which existing scenes emit `Used(Feature)` and where, exact challenge copy.
+
+## User feedback
+XP must never fully stall: players should always feel progress across the course, because the system exists to reward them and make them want to play again and again. Hence the soft anti-grind floor (25 %), the level-cost cap (1000) and the daily first-play bonus.
 
 ## Builder-check answers (designer's calls; user may override)
 1. **Event sources**: every run the step-4 recorder saves (songs, lesson rungs, drills) emits `RunFinished`, so lesson and drill time counts toward streak minutes, play XP and "play N minutes"; `LessonFinished` star XP comes on top (intended, not double-counting). Runs quit early emit `RunFinished` for what was played if ≥ 30 s active. `Used(Lumi)` / `Used(Microphone)` are emitted at run end when that device was enabled and produced input during the run; `Used(ImportedBank)` on a successful import; `Used(Freeplay)` when leaving Freeplay (carrying its active seconds). `TodayPracticeFinished` from the practice scene when its last part ends.
