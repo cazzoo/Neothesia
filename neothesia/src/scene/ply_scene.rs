@@ -55,6 +55,17 @@ pub trait PlyScene {
         log::debug!("[SCENE-MIDI] Default (no-op) handler called - scene has no MIDI override");
     }
 
+    /// Like `handle_midi_event`, with a time offset (seconds, usually <= 0) to add to the
+    /// hit's timestamp. Scenes that do not score hits ignore the offset.
+    fn handle_midi_event_at(
+        &mut self,
+        channel: u8,
+        message: &midi_file::midly::MidiMessage,
+        _time_offset_secs: f64,
+    ) {
+        self.handle_midi_event(channel, message);
+    }
+
     /// Called when the background library scan has finished
     fn on_library_updated(&mut self, _ctx: &mut MacroquadContext) {}
 }
@@ -804,14 +815,16 @@ impl PlyPlayingScene {
         self.speed_multiplier
     }
 
-    fn find_matching_note(&self, pressed_note: u8) -> Option<std::time::Duration> {
+    fn find_matching_note(&self, pressed_note: u8, time_offset_secs: f64) -> Option<std::time::Duration> {
         use std::time::Duration;
 
         let Some(waterfall) = &self.waterfall else {
             return None;
         };
 
-        let current_time_secs = self.playback_time;
+        // The offset is in real seconds; song time runs at the playback speed.
+        let current_time_secs =
+            self.playback_time + (time_offset_secs * self.speed_multiplier() as f64) as f32;
         let timing_window = Duration::from_millis(200);
 
         for midi_note in waterfall.notes().inner().iter() {
@@ -836,13 +849,13 @@ impl PlyPlayingScene {
         None
     }
 
-    fn process_note_hit(&mut self, pressed_note: u8) {
+    fn process_note_hit(&mut self, pressed_note: u8, time_offset_secs: f64) {
         self.waiting_for_notes.remove(&pressed_note);
 
         // Key lights flash for 150 ms of real time: green for a hit, red for a key that
         // matches no song note.
         let until = self.lumi_clock() + LUMI_FLASH_SECS;
-        if let Some(delta) = self.find_matching_note(pressed_note) {
+        if let Some(delta) = self.find_matching_note(pressed_note, time_offset_secs) {
             let quality = TimingQuality::from_delta(delta);
             self.lumi_flashes.push((pressed_note, quality != TimingQuality::Miss, until));
             let (_, milestone) = self.live_score.on_note_hit(quality);
@@ -2002,7 +2015,7 @@ impl PlyScene for PlyPlayingScene {
                     true,
                 ) {
                     for note in notes {
-                        self.process_note_hit(note);
+                        self.process_note_hit(note, 0.0);
                         let message = MidiMessage::NoteOn {
                             key: u7::new(note),
                             vel: u7::new(100),
@@ -2061,7 +2074,16 @@ impl PlyScene for PlyPlayingScene {
         None
     }
 
-    fn handle_midi_event(&mut self, _channel: u8, message: &midi_file::midly::MidiMessage) {
+    fn handle_midi_event(&mut self, channel: u8, message: &midi_file::midly::MidiMessage) {
+        self.handle_midi_event_at(channel, message, 0.0);
+    }
+
+    fn handle_midi_event_at(
+        &mut self,
+        _channel: u8,
+        message: &midi_file::midly::MidiMessage,
+        time_offset_secs: f64,
+    ) {
         use midi_file::midly::MidiMessage;
 
         log::debug!("[SCENE-MIDI] PlayingScene got: {:?}", message);
@@ -2069,7 +2091,7 @@ impl PlyScene for PlyPlayingScene {
         match message {
             MidiMessage::NoteOn { key, vel } => {
                 let note = key.as_int();
-                self.process_note_hit(note);
+                self.process_note_hit(note, time_offset_secs);
                 self.piano_keyboard.handle_note_event(note, vel.as_int());
             }
             MidiMessage::NoteOff { key, .. } => {

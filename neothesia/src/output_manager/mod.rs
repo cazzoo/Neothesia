@@ -62,6 +62,13 @@ pub enum OutputConnection {
 
 impl OutputConnection {
     pub fn midi_event(&self, channel: u4, msg: MidiMessage) {
+        // Remember what the game sounds so the microphone does not hear itself.
+        crate::mic_filter::record_output(&msg);
+        self.midi_event_untracked(channel, msg);
+    }
+
+    /// Like `midi_event`, without feedback-guard bookkeeping (for microphone notes).
+    pub fn midi_event_untracked(&self, channel: u4, msg: MidiMessage) {
         match self {
             OutputConnection::Midi(b) => b.midi_event(channel, msg),
             #[cfg(feature = "synth")]

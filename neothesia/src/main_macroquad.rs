@@ -28,6 +28,8 @@ struct MacroquadNeothesia {
     event_queue: Vec<NeothesiaEvent>,
     /// Set by the `Exit` event (menu Exit button, Esc); the main loop then shuts down.
     exit_requested: bool,
+    /// Drops microphone notes the game itself is sounding.
+    mic_guard: crate::mic_filter::MicGuard,
 }
 
 /// The app quits when a scene asked for it or the window was closed.
@@ -49,6 +51,7 @@ impl MacroquadNeothesia {
             current_scene,
             event_queue: Vec::new(),
             exit_requested: false,
+            mic_guard: Default::default(),
         }
     }
 
@@ -79,14 +82,39 @@ impl MacroquadNeothesia {
         // Poll all enabled devices and route their events
         let events = self.context.midi_input.poll();
         if !events.is_empty() {
+            let mic_latency_ms = self.context.midi_input.mic_latency_ms();
             for event in &events {
-                let routed = crate::device_routing::route(event, self.context.midi_input.settings());
+                let routed = crate::device_routing::route(
+                    event,
+                    self.context.midi_input.settings(),
+                    mic_latency_ms,
+                );
+                // Feedback guard: the microphone must not score what the game itself sounds.
+                if routed.from_mic
+                    && let Some((_, message)) = &routed.to_scene
+                {
+                    let now = crate::mic_filter::now_secs();
+                    let keep = crate::mic_filter::with_sounding(|s| {
+                        self.mic_guard.keep(s, message, now)
+                    });
+                    if !keep {
+                        continue;
+                    }
+                }
                 if let Some((channel, message)) = routed.to_scene {
-                    self.current_scene.handle_midi_event(channel, &message);
+                    self.current_scene.handle_midi_event_at(
+                        channel,
+                        &message,
+                        routed.time_offset_secs,
+                    );
                 }
                 if let Some((channel, message)) = routed.to_synth {
                     let conn = self.context.output_manager.connection();
-                    conn.midi_event(channel.into(), message);
+                    if routed.from_mic {
+                        conn.midi_event_untracked(channel.into(), message);
+                    } else {
+                        conn.midi_event(channel.into(), message);
+                    }
                 }
                 if let Some(toast) = routed.toast {
                     self.context.toast.show(toast);

@@ -1,9 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use devices::{DeviceEvent, DeviceId, DeviceInfo, DeviceManager, DeviceSettings, MidirBackend};
+use devices::mic::{CpalCapture, MicSettings, MicStatus};
+use devices::{
+    DeviceEvent, DeviceId, DeviceInfo, DeviceManager, DeviceSettings, MidirBackend, MIC_ID,
+};
 use midi_file::midly::MidiMessage;
-use neothesia_core::config::{Config, KnownDeviceV1};
+use neothesia_core::config::{Config, KnownDeviceV1, MicSettingsV1};
 
 const PRESSURE_HISTORY_LEN: usize = 128;
 
@@ -15,6 +18,17 @@ pub struct MacroquadMidiInputManager {
     note_pressures: HashMap<u8, f32>,
     /// Device ids already written to the config.
     persisted: HashSet<DeviceId>,
+    mic_latency_ms: f32,
+}
+
+fn mic_settings_from(config: &Config) -> MicSettings {
+    let m = config.mic_settings(MIC_ID).cloned().unwrap_or_default();
+    MicSettings {
+        input_device: m.input_device,
+        latency_ms: m.latency_ms,
+        noise_floor_db: m.noise_floor_db,
+        sensitivity_db: m.sensitivity_db,
+    }
 }
 
 impl MacroquadMidiInputManager {
@@ -40,12 +54,22 @@ impl MacroquadMidiInputManager {
             legacy
         );
 
+        let mut manager = DeviceManager::new(MidirBackend::default(), settings, legacy);
+        // The microphone entry exists always; it captures only when enabled (off by default).
+        let mic_enabled = manager.settings().get(&DeviceId(MIC_ID.into())).is_some_and(|s| s.enabled);
+        manager.set_microphone(
+            Some(Box::new(CpalCapture::new())),
+            mic_settings_from(config),
+            mic_enabled,
+        );
+
         Self {
-            manager: DeviceManager::new(MidirBackend::default(), settings, legacy),
+            manager,
             pressure_history: vec![0.0; PRESSURE_HISTORY_LEN],
             pressed_notes: HashSet::new(),
             note_pressures: HashMap::new(),
             persisted,
+            mic_latency_ms: config.mic_settings(MIC_ID).map_or(0.0, |m| m.latency_ms),
         }
     }
 
@@ -133,6 +157,38 @@ impl MacroquadMidiInputManager {
         self.persisted = self.manager.settings().keys().cloned().collect();
         config.set_known_devices(known);
         config.save();
+    }
+
+    /// Calibrated microphone delay, subtracted from microphone hit times.
+    pub fn mic_latency_ms(&self) -> f32 {
+        self.mic_latency_ms
+    }
+
+    pub fn microphone_status(&self) -> MicStatus {
+        self.manager.microphone_status()
+    }
+
+    pub fn microphone_level_db(&self) -> f32 {
+        self.manager.microphone_level_db()
+    }
+
+    pub fn microphone_inputs(&self) -> Vec<String> {
+        self.manager.microphone_inputs()
+    }
+
+    /// Apply microphone settings (restarts capture), persist them with the enabled flag.
+    pub fn set_microphone(&mut self, enabled: bool, settings: MicSettingsV1, config: &mut Config) {
+        config.set_mic_settings(MIC_ID, settings);
+        self.mic_latency_ms = config.mic_settings(MIC_ID).map_or(0.0, |m| m.latency_ms);
+        let id = DeviceId(MIC_ID.into());
+        let game_sound = self.manager.settings().get(&id).is_some_and(|s| s.game_sound);
+        self.manager.set_settings(&id, DeviceSettings { enabled, game_sound });
+        self.manager.set_microphone(
+            Some(Box::new(CpalCapture::new())),
+            mic_settings_from(config),
+            enabled,
+        );
+        self.persist(config);
     }
 
     pub fn pressure_history(&self) -> &[f32] {

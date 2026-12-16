@@ -21,7 +21,8 @@ const SCAN_INTERVAL: Duration = Duration::from_secs(1);
 /// Partial SysEx buffers larger than this are dropped.
 const MAX_SYSEX: usize = 64 * 1024;
 /// Id (and name) of the microphone pseudo-device.
-const MIC_ID: &str = "Microphone";
+/// Id (and name) of the microphone device.
+pub const MIC_ID: &str = "Microphone";
 /// Level reported before any audio arrived.
 const MIC_SILENCE_DB: f32 = -120.0;
 
