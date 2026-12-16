@@ -12,6 +12,7 @@ mod scoring_data;
 mod utils;
 mod lumi_controller;
 mod lumi_probe;
+mod lumi_driver;
 
 mod virtual_resolution;
 mod render;
