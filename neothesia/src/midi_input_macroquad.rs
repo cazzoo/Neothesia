@@ -124,6 +124,8 @@ impl MacroquadMidiInputManager {
                 id: id.0.clone(),
                 enabled: s.enabled,
                 game_sound: s.game_sound,
+                // Keep the LUMI settings stored for this device.
+                lumi: config.lumi_settings(&id.0).cloned(),
             })
             .collect();
         known.sort_by(|a, b| a.id.cmp(&b.id));

@@ -106,6 +106,13 @@ impl PlySettingsScene {
                 ctx.midi_input
                     .set_device_settings(&id, settings, &mut ctx.config);
             }
+            SettingsInteraction::LumiSettingsChanged(id, settings) => {
+                ctx.config.set_lumi_settings(&id.0, settings);
+                ctx.config.save();
+                // Pushed to the LUMI by the main loop's next driver update.
+                ctx.lumi
+                    .set_config(&id, ctx.config.lumi_settings(&id.0).cloned());
+            }
             SettingsInteraction::OutputDeviceSelected(device) => {
                 log::info!("Output device selected: {}", device);
                 let outputs = ctx.output_manager.outputs();

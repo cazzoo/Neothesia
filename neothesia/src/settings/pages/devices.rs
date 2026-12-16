@@ -1,8 +1,8 @@
 use crate::settings::interaction::SettingsInteraction;
 use crate::settings::page::SettingsPage;
-use crate::ui::components::{SectionHeader, SettingCard, ToggleSwitch};
-use ::devices::{DeviceId, DeviceInfo, DeviceSettings};
-use neothesia_core::config::Config;
+use crate::ui::components::{Dropdown, SectionHeader, SettingCard, Slider, ToggleSwitch};
+use ::devices::{DeviceId, DeviceInfo, DeviceKind, DeviceSettings};
+use neothesia_core::config::{ColourModeV1, Config, LumiSettingsV1, OctaveModeV1};
 use neothesia_core::design::spacing;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +52,136 @@ pub fn device_rows(devices: &[(DeviceInfo, DeviceSettings, bool)]) -> Vec<Device
         .collect()
 }
 
+/// Next value when a cycling dropdown is clicked.
+fn next_octave_mode(m: OctaveModeV1) -> OctaveModeV1 {
+    match m {
+        OctaveModeV1::Auto => OctaveModeV1::Manual,
+        OctaveModeV1::Manual => OctaveModeV1::Auto,
+    }
+}
+
+fn next_colour_mode(m: ColourModeV1) -> ColourModeV1 {
+    match m {
+        ColourModeV1::Rainbow => ColourModeV1::Single,
+        ColourModeV1::Single => ColourModeV1::Piano,
+        ColourModeV1::Piano => ColourModeV1::Night,
+        ColourModeV1::Night => ColourModeV1::Rainbow,
+    }
+}
+
+fn octave_mode_label(m: OctaveModeV1) -> &'static str {
+    match m {
+        OctaveModeV1::Auto => "Auto (follows the music)",
+        OctaveModeV1::Manual => "Manual (shift on the LUMI)",
+    }
+}
+
+fn colour_mode_label(m: ColourModeV1) -> &'static str {
+    match m {
+        ColourModeV1::Rainbow => "Rainbow",
+        ColourModeV1::Single => "Single colour",
+        ColourModeV1::Piano => "Piano",
+        ColourModeV1::Night => "Night",
+    }
+}
+
+/// Height of the LUMI settings panel drawn under a LUMI card.
+const LUMI_PANEL_H: f32 = 4.0 * 64.0 + 8.0;
+
+/// Draws the LUMI settings controls at `(x, y)`; returns the changed settings, if any.
+#[allow(clippy::too_many_arguments)]
+fn render_lumi_panel(
+    x: f32,
+    y: f32,
+    width: f32,
+    current: &LumiSettingsV1,
+    mx: f32,
+    my: f32,
+    mouse_pressed: bool,
+    mouse_down: bool,
+) -> Option<LumiSettingsV1> {
+    let gap = spacing::MD;
+    let col_w = (width - gap) / 2.0;
+    let (x1, x2) = (x, x + col_w + gap);
+    let row = |n: f32| y + n * 64.0;
+    let mut next = current.clone();
+    let mut changed = false;
+
+    let mut octave = Dropdown::new(x1, row(0.0), col_w, "Octave mode", octave_mode_label(current.octave_mode));
+    octave.height = 56.0;
+    if octave.render(mx, my, mouse_pressed) {
+        next.octave_mode = next_octave_mode(current.octave_mode);
+        changed = true;
+    }
+    let mut colour = Dropdown::new(x2, row(0.0), col_w, "Menu colour mode", colour_mode_label(current.menu_colour_mode));
+    colour.height = 56.0;
+    if colour.render(mx, my, mouse_pressed) {
+        next.menu_colour_mode = next_colour_mode(current.menu_colour_mode);
+        changed = true;
+    }
+
+    let slider = |sx: f32, sy: f32, label: String, v: f32, min: f32, max: f32| {
+        Slider::new(sx, sy + 20.0, col_w, &label, v, min, max, "").render(mx, my, mouse_pressed, mouse_down)
+    };
+    if let Some(v) = slider(
+        x1,
+        row(1.0),
+        format!("Light brightness: {}%", current.light_brightness),
+        current.light_brightness as f32,
+        0.0,
+        100.0,
+    ) {
+        next.light_brightness = v.round() as u8;
+        changed = true;
+    }
+    if let Some(v) = slider(
+        x2,
+        row(1.0),
+        format!("Hint lead time: {:.1} s", current.hint_lead_ms as f32 / 1000.0),
+        current.hint_lead_ms as f32,
+        500.0,
+        3000.0,
+    ) {
+        next.hint_lead_ms = ((v / 100.0).round() * 100.0) as u16;
+        changed = true;
+    }
+    if let Some(v) = slider(
+        x1,
+        row(2.0),
+        format!("Strike sensitivity: {}", current.strike_sensitivity),
+        current.strike_sensitivity as f32,
+        0.0,
+        127.0,
+    ) {
+        next.strike_sensitivity = v.round() as u8;
+        changed = true;
+    }
+    if let Some(v) = slider(
+        x2,
+        row(2.0),
+        format!("Pressure sensitivity: {}", current.pressure_sensitivity),
+        current.pressure_sensitivity as f32,
+        0.0,
+        127.0,
+    ) {
+        next.pressure_sensitivity = v.round() as u8;
+        changed = true;
+    }
+
+    let on = current.fixed_velocity.is_some();
+    if let Some(v) = ToggleSwitch::new(x1, row(3.0) + 20.0, "Fixed velocity", on).render(mx, my, mouse_pressed) {
+        next.fixed_velocity = v.then_some(current.fixed_velocity.unwrap_or(100));
+        changed = true;
+    }
+    if let Some(fv) = current.fixed_velocity {
+        if let Some(v) = slider(x2, row(3.0), format!("Velocity: {fv}"), fv as f32, 1.0, 127.0) {
+            next.fixed_velocity = Some(v.round() as u8);
+            changed = true;
+        }
+    }
+    changed.then_some(next)
+}
+
 pub struct DevicesPage {
     scroll_offset: f32,
     /// Refreshed by the scene before each render.
@@ -82,11 +212,11 @@ impl SettingsPage for DevicesPage {
         y: f32,
         width: f32,
         _height: f32,
-        _config: &Config,
+        config: &Config,
         mx: f32,
         my: f32,
         mouse_pressed: bool,
-        _mouse_down: bool,
+        mouse_down: bool,
     ) -> SettingsInteraction {
         let content_x = x + spacing::XL;
         let content_width = width - spacing::XL * 2.0;
@@ -156,6 +286,27 @@ impl SettingsPage for DevicesPage {
             }
 
             card_y += card.height + spacing::MD;
+
+            let is_lumi = self
+                .devices
+                .iter()
+                .any(|(info, _, _)| info.id == row.id && info.kind == DeviceKind::Lumi);
+            if is_lumi && row.enabled {
+                let current = config.lumi_settings(&row.id.0).cloned().unwrap_or_default();
+                if let Some(next) = render_lumi_panel(
+                    content_x,
+                    card_y,
+                    content_width,
+                    &current,
+                    mx,
+                    my,
+                    mouse_pressed,
+                    mouse_down,
+                ) {
+                    interaction = SettingsInteraction::LumiSettingsChanged(row.id.clone(), next);
+                }
+                card_y += LUMI_PANEL_H + spacing::MD;
+            }
         }
 
         interaction
@@ -194,6 +345,22 @@ mod tests {
             },
             connected,
         )
+    }
+
+    #[test]
+    fn lumi_cycles_visit_every_value() {
+        let mut m = ColourModeV1::Piano;
+        let seen: Vec<_> = (0..4)
+            .map(|_| {
+                m = next_colour_mode(m);
+                m
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [ColourModeV1::Night, ColourModeV1::Rainbow, ColourModeV1::Single, ColourModeV1::Piano]
+        );
+        assert_eq!(next_octave_mode(next_octave_mode(OctaveModeV1::Auto)), OctaveModeV1::Auto);
     }
 
     #[test]

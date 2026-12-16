@@ -11,6 +11,7 @@ pub enum SettingsInteraction {
     RemoveSoundFontFolder(usize),
     SoundFontSelected(usize),
     DeviceSettingsChanged(DeviceId, DeviceSettings),
+    LumiSettingsChanged(DeviceId, neothesia_core::config::LumiSettingsV1),
     OutputDeviceSelected(String),
     AudioGainChanged(f32),
     PlaybackGainChanged(f32),

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 mod model;
 
-pub use model::{ColorSchemaV1, KnownDeviceV1};
+pub use model::{ColorSchemaV1, ColourModeV1, KnownDeviceV1, LumiSettingsV1, OctaveModeV1};
 use model::{
     AppearanceConfig, AppearanceConfigV1, DevicesConfig, DevicesConfigV1, FilterState, History,
     HistoryV1, LayoutConfig, LayoutConfigV1, Model, PianoThemeConfig, PlaybackConfig, PlaybackConfigV1,
@@ -185,6 +185,28 @@ impl Config {
 
     pub fn known_devices(&self) -> &[KnownDeviceV1] {
         &self.devices.known_devices
+    }
+
+    /// LUMI settings of a device; `None` = never configured (defaults apply).
+    pub fn lumi_settings(&self, id: &str) -> Option<&LumiSettingsV1> {
+        self.devices
+            .known_devices
+            .iter()
+            .find(|d| d.id == id)
+            .and_then(|d| d.lumi.as_ref())
+    }
+
+    pub fn set_lumi_settings(&mut self, id: &str, s: LumiSettingsV1) {
+        let s = s.clamped();
+        match self.devices.known_devices.iter_mut().find(|d| d.id == id) {
+            Some(d) => d.lumi = Some(s),
+            None => self.devices.known_devices.push(KnownDeviceV1 {
+                id: id.to_owned(),
+                enabled: true,
+                game_sound: true,
+                lumi: Some(s),
+            }),
+        }
     }
 
     pub fn set_known_devices(&mut self, v: Vec<KnownDeviceV1>) {
@@ -491,11 +513,21 @@ mod tests {
                 id: "A".into(),
                 enabled: true,
                 game_sound: false,
+                lumi: None,
             },
             KnownDeviceV1 {
                 id: "B #2".into(),
                 enabled: false,
                 game_sound: true,
+                lumi: Some(LumiSettingsV1 {
+                    octave_mode: OctaveModeV1::Manual,
+                    light_brightness: 40,
+                    hint_lead_ms: 2000,
+                    menu_colour_mode: ColourModeV1::Night,
+                    strike_sensitivity: 10,
+                    pressure_sensitivity: 120,
+                    fixed_velocity: Some(90),
+                }),
             },
         ];
         cfg.set_known_devices(v.clone());
@@ -504,6 +536,64 @@ mod tests {
             .unwrap();
         let back = parse(&s);
         assert_eq!(back.known_devices(), v.as_slice());
+    }
+
+    #[test]
+    fn lumi_settings_default_when_missing() {
+        // Config written before LUMI settings existed: no `lumi` key at all.
+        let cfg = parse(
+            r#"(devices: V1(output: None, input: None, separate_channels: false, known_devices: [(id: "LUMI Keys", enabled: true, game_sound: true)]))"#,
+        );
+        assert_eq!(cfg.known_devices().len(), 1);
+        assert_eq!(cfg.lumi_settings("LUMI Keys"), None);
+        let d = LumiSettingsV1::default();
+        assert_eq!(d.octave_mode, OctaveModeV1::Auto);
+        assert_eq!((d.light_brightness, d.hint_lead_ms), (100, 1500));
+        assert_eq!(d.menu_colour_mode, ColourModeV1::Piano);
+        assert_eq!(d.fixed_velocity, None);
+        // A partial `lumi` struct fills the rest with defaults.
+        let cfg = parse(
+            r#"(devices: V1(output: None, input: None, separate_channels: false, known_devices: [(id: "L", enabled: true, game_sound: true, lumi: Some(strike_sensitivity: 5))]))"#,
+        );
+        let s = cfg.lumi_settings("L").unwrap();
+        assert_eq!(s.strike_sensitivity, 5);
+        assert_eq!(s.light_brightness, 100);
+    }
+
+    #[test]
+    fn lumi_settings_roundtrip() {
+        let mut cfg = Config::from_model_default();
+        let s = LumiSettingsV1 {
+            octave_mode: OctaveModeV1::Manual,
+            light_brightness: 55,
+            hint_lead_ms: 800,
+            menu_colour_mode: ColourModeV1::Rainbow,
+            strike_sensitivity: 33,
+            pressure_sensitivity: 99,
+            fixed_velocity: Some(100),
+        };
+        cfg.set_lumi_settings("LUMI Keys", s.clone());
+        let text = ron_options().to_string(&Model::from_config(cfg)).unwrap();
+        let back = parse(&text);
+        assert_eq!(back.lumi_settings("LUMI Keys"), Some(&s));
+    }
+
+    #[test]
+    fn lumi_settings_are_clamped() {
+        let mut cfg = Config::from_model_default();
+        cfg.set_lumi_settings(
+            "L",
+            LumiSettingsV1 {
+                light_brightness: 250,
+                hint_lead_ms: 10,
+                strike_sensitivity: 200,
+                fixed_velocity: Some(0),
+                ..Default::default()
+            },
+        );
+        let s = cfg.lumi_settings("L").unwrap();
+        assert_eq!((s.light_brightness, s.hint_lead_ms, s.strike_sensitivity), (100, 500, 127));
+        assert_eq!(s.fixed_velocity, Some(1));
     }
 
     impl Config {

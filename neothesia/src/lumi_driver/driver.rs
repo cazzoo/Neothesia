@@ -2,10 +2,16 @@
 //! song view into key lights and octave shifts, and routes SysEx for the one
 //! LUMI it drives (the first connected one, in Devices-page order).
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use devices::{DeviceEvent, DeviceId, DeviceInfo, DeviceKind, DeviceSettings};
+use lumi::factory::{
+    factory_brightness, factory_colour_mode, factory_fixed_velocity, factory_pressure_sensitivity,
+    factory_strike_sensitivity, ColourMode,
+};
 use lumi::{LumiSession, SessionState};
+use neothesia_core::config::{ColourModeV1, LumiSettingsV1, OctaveModeV1};
 
 use super::{light_frame, LightInputs, OctaveModel, OctavePlanner, UpcomingNote};
 
@@ -40,6 +46,48 @@ impl Default for DriverSettings {
     }
 }
 
+impl DriverSettings {
+    pub fn from_config(s: &LumiSettingsV1) -> Self {
+        Self {
+            auto_octave: s.octave_mode == OctaveModeV1::Auto,
+            brightness: s.light_brightness.min(100) as f32 / 100.0,
+            lead: s.hint_lead_ms.clamp(500, 3000) as f32 / 1000.0,
+            model: OctaveModel::default(),
+        }
+    }
+}
+
+/// Factory messages that bring a LUMI from `old` (what it was last given; `None` =
+/// nothing yet, push everything) to `new`.
+pub fn settings_messages(old: Option<&LumiSettingsV1>, new: &LumiSettingsV1) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    if old.is_none_or(|o| o.menu_colour_mode != new.menu_colour_mode) {
+        out.push(factory_colour_mode(match new.menu_colour_mode {
+            ColourModeV1::Rainbow => ColourMode::Rainbow,
+            ColourModeV1::Single => ColourMode::Single,
+            ColourModeV1::Piano => ColourMode::Piano,
+            ColourModeV1::Night => ColourMode::Night,
+        }));
+    }
+    if old.is_none_or(|o| o.light_brightness != new.light_brightness) {
+        out.push(factory_brightness(new.light_brightness));
+    }
+    if old.is_none_or(|o| o.strike_sensitivity != new.strike_sensitivity) {
+        out.push(factory_strike_sensitivity(new.strike_sensitivity));
+    }
+    if old.is_none_or(|o| o.pressure_sensitivity != new.pressure_sensitivity) {
+        out.push(factory_pressure_sensitivity(new.pressure_sensitivity));
+    }
+    if old.is_none_or(|o| o.fixed_velocity != new.fixed_velocity) {
+        match new.fixed_velocity {
+            Some(v) => out.extend(factory_fixed_velocity(true, v)),
+            // Off: only the disable message.
+            None => out.push(factory_fixed_velocity(false, 0)[0].clone()),
+        }
+    }
+    out
+}
+
 /// What the playing scene shows right now. `Default` = no song.
 #[derive(Debug, Clone, Default)]
 pub struct SongView {
@@ -66,8 +114,10 @@ pub struct LumiDriver {
     pending_dir: Option<i8>,
     manual_hint: Option<i8>,
     incoming: Vec<Vec<u8>>,
-    /// Factory messages queued for the active LUMI.
-    factory_out: Vec<Vec<u8>>,
+    /// Factory messages (settings pushes) queued for specific LUMIs.
+    factory_out: Vec<(DeviceId, Vec<u8>)>,
+    configs: HashMap<DeviceId, LumiSettingsV1>,
+    pushed: HashMap<DeviceId, LumiSettingsV1>,
     notice: Option<String>,
     notice_given: bool,
     /// endAPIMode of a replaced session, sent by the next update.
@@ -96,6 +146,8 @@ impl LumiDriver {
             manual_hint: None,
             incoming: Vec::new(),
             factory_out: Vec::new(),
+            configs: HashMap::new(),
+            pushed: HashMap::new(),
             notice: None,
             notice_given: false,
             flushed: Vec::new(),
@@ -106,13 +158,37 @@ impl LumiDriver {
         &self.settings
     }
 
-    pub fn set_settings(&mut self, s: DriverSettings) {
-        self.settings = s;
+    /// Set (or clear) the stored settings of a LUMI. Connected LUMIs get the changed
+    /// values pushed on the next `update`; nothing is pushed for a device without settings.
+    pub fn set_config(&mut self, id: &DeviceId, s: Option<LumiSettingsV1>) {
+        match s {
+            Some(s) => {
+                self.configs.insert(id.clone(), s.clamped());
+            }
+            None => {
+                self.configs.remove(id);
+                self.pushed.remove(id);
+            }
+        }
+        self.refresh_settings();
     }
 
-    /// Queue a factory message (settings pushes) for the driven LUMI.
-    pub(super) fn queue_factory(&mut self, msg: Vec<u8>) {
-        self.factory_out.push(msg);
+    fn refresh_settings(&mut self) {
+        self.settings = self
+            .lumis
+            .first()
+            .and_then(|(_, id)| self.configs.get(id))
+            .map(DriverSettings::from_config)
+            .unwrap_or_default();
+        let connected: Vec<DeviceId> = self.lumis.iter().map(|(_, id)| id.clone()).collect();
+        self.pushed.retain(|id, _| connected.contains(id));
+        for id in connected {
+            let Some(new) = self.configs.get(&id) else { continue };
+            for msg in settings_messages(self.pushed.get(&id), new) {
+                self.factory_out.push((id.clone(), msg));
+            }
+            self.pushed.insert(id, new.clone());
+        }
     }
 
     /// Replace the list of drivable LUMIs from the device list: connected and enabled only.
@@ -124,6 +200,7 @@ impl LumiDriver {
             .collect();
         self.lumis.sort_by(|a, b| (&a.0, &a.1 .0).cmp(&(&b.0, &b.1 .0)));
         self.after_devices_changed();
+        self.refresh_settings();
     }
 
     pub fn on_device_event(&mut self, ev: &DeviceEvent) {
@@ -134,9 +211,12 @@ impl LumiDriver {
                     self.lumis.sort_by(|a, b| (&a.0, &a.1 .0).cmp(&(&b.0, &b.1 .0)));
                 }
                 self.after_devices_changed();
+                self.refresh_settings();
             }
             DeviceEvent::Disconnected(id) => {
                 self.lumis.retain(|(_, l)| l != id);
+                self.pushed.remove(id);
+                self.refresh_settings();
                 // The active session is kept: it goes Lost by itself and
                 // re-handshakes if the same device returns.
             }
@@ -255,13 +335,13 @@ impl LumiDriver {
     /// Run every frame. Returns the SysEx messages to send, each to its device.
     pub fn update(&mut self, now: Instant, song: &SongView) -> Vec<(DeviceId, Vec<u8>)> {
         let mut flushed = std::mem::take(&mut self.flushed);
+        flushed.extend(std::mem::take(&mut self.factory_out));
         let Some(id) = self.active.clone() else {
             self.incoming.clear();
-            self.factory_out.clear();
             return flushed;
         };
         let incoming = std::mem::take(&mut self.incoming);
-        let mut out: Vec<Vec<u8>> = std::mem::take(&mut self.factory_out);
+        let mut out: Vec<Vec<u8>> = Vec::new();
 
         if let Some(session) = &mut self.session {
             if self.song_active {
@@ -489,5 +569,58 @@ mod tests {
         assert!(!excuse_out_of_range(&[lumi.clone(), midi.clone()]));
         assert!(excuse_out_of_range(&[lumi, midi_off]), "disabled devices do not count");
         assert!(!excuse_out_of_range(&[midi]));
+    }
+
+    fn lumi_id() -> DeviceId {
+        DeviceId("LUMI Keys".into())
+    }
+
+    #[test]
+    fn settings_change_emits_factory_commands() {
+        let mut h = Harness::new(&["LUMI Keys"]);
+        let base = LumiSettingsV1::default();
+        h.driver.set_config(&lumi_id(), Some(base.clone()));
+        let first = h.driver.update(h.now, &SongView::default());
+        // Everything is pushed once on first sight: colour, brightness, strike, pressure, fixed-velocity off.
+        assert_eq!(first.len(), 5);
+        assert!(h.driver.update(h.now, &SongView::default()).is_empty(), "nothing more");
+
+        let mut changed = base.clone();
+        changed.strike_sensitivity = 90;
+        h.driver.set_config(&lumi_id(), Some(changed.clone()));
+        let out = h.driver.update(h.now, &SongView::default());
+        assert_eq!(out, vec![(lumi_id(), lumi::factory::factory_strike_sensitivity(90))]);
+
+        // Fixed velocity on: enable + value; off again: only the disable message.
+        changed.fixed_velocity = Some(100);
+        h.driver.set_config(&lumi_id(), Some(changed.clone()));
+        let out: Vec<_> = h.driver.update(h.now, &SongView::default()).into_iter().map(|o| o.1).collect();
+        assert_eq!(out, lumi::factory::factory_fixed_velocity(true, 100).to_vec());
+        changed.fixed_velocity = None;
+        h.driver.set_config(&lumi_id(), Some(changed));
+        let out: Vec<_> = h.driver.update(h.now, &SongView::default()).into_iter().map(|o| o.1).collect();
+        assert_eq!(out, vec![lumi::factory::factory_fixed_velocity(false, 0)[0].clone()]);
+    }
+
+    #[test]
+    fn settings_are_pushed_again_after_reconnect() {
+        let mut h = Harness::new(&["LUMI Keys"]);
+        h.driver.set_config(&lumi_id(), Some(LumiSettingsV1::default()));
+        h.driver.update(h.now, &SongView::default());
+        h.driver.on_device_event(&DeviceEvent::Disconnected(lumi_id()));
+        h.driver.on_device_event(&DeviceEvent::Connected(info("LUMI Keys", DeviceKind::Lumi)));
+        assert_eq!(h.driver.update(h.now, &SongView::default()).len(), 5);
+    }
+
+    #[test]
+    fn no_config_pushes_nothing_and_manual_mode_applies() {
+        let mut h = Harness::new(&["LUMI Keys"]);
+        assert!(h.driver.update(h.now, &SongView::default()).is_empty());
+        assert!(h.driver.settings().auto_octave);
+        let s = LumiSettingsV1 { octave_mode: OctaveModeV1::Manual, hint_lead_ms: 2500, light_brightness: 50, ..Default::default() };
+        h.driver.set_config(&lumi_id(), Some(s));
+        let d = h.driver.settings();
+        assert!(!d.auto_octave);
+        assert_eq!((d.lead, d.brightness), (2.5, 0.5));
     }
 }

@@ -117,6 +117,13 @@ impl MacroquadContext {
 
         let midi_input = MacroquadMidiInputManager::new(&config);
 
+        let mut lumi = crate::lumi_driver::LumiDriver::new();
+        for d in config.known_devices() {
+            if d.lumi.is_some() {
+                lumi.set_config(&::devices::DeviceId(d.id.clone()), d.lumi.clone());
+            }
+        }
+
         let mut ctx = Self {
             window_state,
             output_manager,
@@ -125,7 +132,7 @@ impl MacroquadContext {
             song_library_db,
             frame_timestamp: std::time::Instant::now(),
             midi_input,
-            lumi: crate::lumi_driver::LumiDriver::new(),
+            lumi,
             lumi_view: None,
             lumi_excuse: false,
             resume_playback_time: None,
