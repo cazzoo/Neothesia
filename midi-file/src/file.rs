@@ -26,7 +26,14 @@ impl MidiFile {
             Err(_) => return Err(String::from("Could Not Open File")),
         };
 
-        let smf = match Smf::parse(&data) {
+        Self::from_bytes(&name, &data)
+    }
+
+    /// Parse a MIDI file already held in memory.
+    pub fn from_bytes(name: &str, data: &[u8]) -> Result<Self, String> {
+        let name = name.to_string();
+
+        let smf = match Smf::parse(data) {
             Ok(smf) => smf,
             Err(_) => return Err(String::from("Midi Parsing Error (midly lib)")),
         };
@@ -93,5 +100,15 @@ impl MidiFile {
             tempo_track,
             measures: measures.into(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_bytes_rejects_garbage() {
+        assert!(MidiFile::from_bytes("x", b"not midi").is_err());
     }
 }
