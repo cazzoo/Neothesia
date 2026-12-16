@@ -11,6 +11,7 @@ mod song_library;
 mod scoring_data;
 mod utils;
 mod lumi_controller;
+mod lumi_probe;
 
 mod virtual_resolution;
 mod render;
@@ -38,5 +39,8 @@ use main_macroquad::main as ply_main;
 // ============================================================================
 
 fn main() {
+    if std::env::args().any(|a| a == "--lumi-probe") {
+        std::process::exit(lumi_probe::run_probe());
+    }
     ply_main();
 }

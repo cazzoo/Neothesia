@@ -39,6 +39,8 @@ pub trait PortBackend {
         id: DeviceId,
         sink: Sender<(DeviceId, Vec<u8>)>,
     ) -> Result<Box<dyn PortHandle>, String>;
+    /// Names of the visible output ports (diagnostics only).
+    fn list_outputs(&mut self) -> Result<Vec<String>, String>;
     /// Opens the output paired with the input `port_name` (see [`pick_output`]).
     fn open_output(
         &mut self,
@@ -88,6 +90,12 @@ impl PortBackend for MidirBackend {
             let _ = sink.send((id.clone(), data.to_vec()));
         })?;
         Ok(Box::new(MidirHandle(conn)))
+    }
+
+    fn list_outputs(&mut self) -> Result<Vec<String>, String> {
+        Ok(MidiOutputManager::new()
+            .map_err(|e| e.to_string())?
+            .output_names())
     }
 
     fn open_output(

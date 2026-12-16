@@ -3,6 +3,10 @@ name = "devices"
 version = "0.1.0"
 edition.workspace = true
 
+[features]
+# Exposes the fake port backend for tests in other crates.
+fake = []
+
 [dependencies]
 midi-io.workspace = true
 midi-file.workspace = true

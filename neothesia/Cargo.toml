@@ -21,6 +21,7 @@ neothesia-core.workspace = true
 midi-file.workspace = true
 midi-io.workspace = true
 devices.workspace = true
+lumi.workspace = true
 ply-engine.workspace = true
 futures-channel.workspace = true
 futures = "0.3"
@@ -56,4 +57,6 @@ name = "neothesia"
 embed-resource.workspace = true
 
 [dev-dependencies]
+lumi = { workspace = true, features = ["sim"] }
+devices = { workspace = true, features = ["fake"] }
 tempfile = "3"

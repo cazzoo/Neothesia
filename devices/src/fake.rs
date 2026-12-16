@@ -99,6 +99,10 @@ impl PortBackend for FakeBackend {
         Ok(Box::new(FakeHandle))
     }
 
+    fn list_outputs(&mut self) -> Result<Vec<String>, String> {
+        Ok(self.0.borrow().outputs.clone())
+    }
+
     fn open_output(
         &mut self,
         port_name: &str,

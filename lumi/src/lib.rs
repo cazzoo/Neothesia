@@ -7,7 +7,7 @@ pub mod factory;
 
 pub use codec::*;
 pub mod session;
-#[cfg(test)]
-mod sim;
+#[cfg(any(test, feature = "sim"))]
+pub mod sim;
 
 pub use session::{LumiSession, SessionState, SessionStats};
