@@ -7,7 +7,7 @@ use crate::sound::bank::{
 };
 use crate::sound::catalog::PresetCache;
 use crate::ui::components::GlassPanel;
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::config::{Config, RoomV1, ToneV1, TouchV1};
 use neothesia_core::design::{colors, spacing};
 use std::path::{Path, PathBuf};

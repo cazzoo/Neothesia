@@ -13,6 +13,8 @@ pub struct Frame {
     pub total: Duration,
     pub update: Duration,
     pub render: Duration,
+    /// Whole-frame CPU time: the above plus egui's layout, tessellation and painting.
+    pub cpu: Duration,
 }
 
 /// Rolling summary of the last frames, in milliseconds.
@@ -24,6 +26,7 @@ pub struct Summary {
     pub max_ms: f32,
     pub update_ms: f32,
     pub render_ms: f32,
+    pub cpu_ms: f32,
 }
 
 #[derive(Default)]
@@ -53,6 +56,7 @@ impl FrameStats {
         let sum: f32 = totals.iter().sum();
         let update: f32 = self.frames.iter().map(|f| ms(f.update)).sum();
         let render: f32 = self.frames.iter().map(|f| ms(f.render)).sum();
+        let cpu: f32 = self.frames.iter().map(|f| ms(f.cpu)).sum();
         totals.sort_by(f32::total_cmp);
         let p95 = totals[((n as f32 * 0.95).ceil() as usize).clamp(1, n) - 1];
         let avg = sum / n as f32;
@@ -63,26 +67,28 @@ impl FrameStats {
             max_ms: totals[n - 1],
             update_ms: update / n as f32,
             render_ms: render / n as f32,
+            cpu_ms: cpu / n as f32,
         }
     }
 
     pub fn label(&self) -> String {
         let s = self.summary();
         format!(
-            "{:.0} FPS  frame {:.1} ms (p95 {:.1}, max {:.1})  update {:.2} ms  render {:.2} ms",
-            s.fps, s.avg_ms, s.p95_ms, s.max_ms, s.update_ms, s.render_ms
+            "{:.0} FPS  frame {:.1} ms (p95 {:.1}, max {:.1})  update {:.2} ms  render {:.2} ms  cpu {:.2} ms",
+            s.fps, s.avg_ms, s.p95_ms, s.max_ms, s.update_ms, s.render_ms, s.cpu_ms
         )
     }
 
     /// Draw the readout in the top-left corner when visible (screen coordinates).
     pub fn draw(&self) {
-        use macroquad::prelude::*;
+        use crate::gfx::prelude::*;
         if !self.visible {
             return;
         }
         let text = self.label();
-        draw_rectangle(0.0, 0.0, 640.0, 22.0, Color::new(0.0, 0.0, 0.0, 0.75));
-        draw_text(&text, 6.0, 16.0, 18.0, YELLOW);
+        let w = measure_text(&text, None, 16, 1.0).width;
+        draw_rectangle(0.0, 0.0, w + 12.0, 22.0, Color::new(0.0, 0.0, 0.0, 0.75));
+        draw_text(&text, 6.0, 16.0, 16.0, YELLOW);
     }
 }
 
@@ -104,6 +110,7 @@ mod tests {
             total: Duration::from_millis(total_ms),
             update: Duration::from_millis(1),
             render: Duration::from_millis(2),
+            cpu: Duration::from_millis(4),
         }
     }
 

@@ -1,6 +1,6 @@
 use crate::scene::ply_fonts;
 use crate::song_library::SongEntry;
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::design::{colors, spacing};
 
 use super::progress_bar::ProgressBar;

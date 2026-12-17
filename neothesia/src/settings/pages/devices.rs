@@ -6,7 +6,7 @@ use neothesia_core::config::{
     ColourModeV1, Config, LumiSettingsV1, OctaveModeV1, LUMI_UI_BRIGHTNESS,
     LUMI_UI_FIXED_VELOCITY, LUMI_UI_SENSITIVITY,
 };
-use macroquad::prelude::{draw_rectangle, draw_text, Color, WHITE};
+use crate::gfx::prelude::{draw_rectangle, draw_text, Color, WHITE};
 use neothesia_core::config::MicSettingsV1;
 use neothesia_core::design::spacing;
 use ::devices::mic::MicStatus;

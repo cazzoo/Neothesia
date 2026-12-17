@@ -3,9 +3,9 @@
 mod device_routing;
 mod mic_filter;
 mod mic_calibration;
-mod midi_input_macroquad;
+mod midi_input;
 mod common;
-mod context_macroquad;
+mod context;
 mod output_manager;
 mod sound;
 mod scene;
@@ -17,6 +17,7 @@ mod lumi_probe;
 mod lumi_driver;
 
 mod frame_stats;
+mod gfx;
 mod nav;
 mod virtual_resolution;
 mod render;
@@ -35,9 +36,9 @@ pub use common::HandSelection;
 pub use common::DifficultyLevel;
 pub use song::Song;
 
-// PLY Rendering (Macroquad) - DEFAULT
-mod main_macroquad;
-use main_macroquad::main as ply_main;
+// The app (egui)
+mod app;
+use app::main as app_main;
 
 // ============================================================================
 // PLY RENDERING ENTRY POINT (DEFAULT)
@@ -47,5 +48,5 @@ fn main() {
     if std::env::args().any(|a| a == "--lumi-probe") {
         std::process::exit(lumi_probe::run_probe());
     }
-    ply_main();
+    app_main();
 }

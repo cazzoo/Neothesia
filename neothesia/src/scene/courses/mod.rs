@@ -184,7 +184,7 @@ pub fn load_all_courses() -> Vec<Course> {
 
 pub(crate) mod ui {
     use crate::scene::ply_fonts;
-    use macroquad::prelude::*;
+    use crate::gfx::prelude::*;
     use neothesia_core::design::colors;
 
     /// Height of the shared header; page content starts below it.

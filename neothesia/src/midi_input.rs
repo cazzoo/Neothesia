@@ -11,7 +11,7 @@ use neothesia_core::config::{Config, KnownDeviceV1, MicSettingsV1};
 const PRESSURE_HISTORY_LEN: usize = 128;
 
 /// App-side adapter around the devices layer; also tracks pressure.
-pub struct MacroquadMidiInputManager {
+pub struct MidiInputManager {
     manager: DeviceManager<MidirBackend>,
     pressure_history: Vec<f32>,
     pressed_notes: HashSet<u8>,
@@ -31,7 +31,7 @@ fn mic_settings_from(config: &Config) -> MicSettings {
     }
 }
 
-impl MacroquadMidiInputManager {
+impl MidiInputManager {
     pub fn new(config: &Config) -> Self {
         let settings: HashMap<DeviceId, DeviceSettings> = config
             .known_devices()

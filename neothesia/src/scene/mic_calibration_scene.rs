@@ -2,12 +2,12 @@
 
 use std::time::Duration;
 
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use midi_file::midly::{num::u7, MidiMessage};
 use neothesia_core::config::MicSettingsV1;
 
 use super::PlyScene;
-use crate::context_macroquad::MacroquadContext;
+use crate::context::Context;
 use crate::mic_calibration::{Calibration, CalibrationResult, Phase, CLICK_COUNT, CLICK_NOTE, is_calibration_onset};
 use crate::mic_filter::now_secs;
 use crate::virtual_resolution::{vh, vmouse, vw};
@@ -28,7 +28,7 @@ pub struct MicCalibrationScene {
 }
 
 impl MicCalibrationScene {
-    pub fn new(ctx: &MacroquadContext) -> Self {
+    pub fn new(ctx: &Context) -> Self {
         let running = ctx.midi_input.microphone_status() == MicStatus::Running;
         Self {
             calibration: running.then(|| Calibration::new(now_secs())),
@@ -45,7 +45,7 @@ impl MicCalibrationScene {
         self.onsets.clear();
     }
 
-    fn accept(&mut self, ctx: &mut MacroquadContext, latency_ms: f32, noise_floor_db: f32) {
+    fn accept(&mut self, ctx: &mut Context, latency_ms: f32, noise_floor_db: f32) {
         let mut settings: MicSettingsV1 =
             ctx.config.mic_settings(devices::MIC_ID).cloned().unwrap_or_default();
         settings.latency_ms = latency_ms;
@@ -91,7 +91,7 @@ impl MicCalibrationScene {
 }
 
 impl PlyScene for MicCalibrationScene {
-    fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
+    fn update(&mut self, ctx: &mut Context, _delta: Duration) -> Option<NeothesiaEvent> {
         let now = now_secs();
         let level = ctx.midi_input.microphone_level_db();
         // The capture opens asynchronously: begin once it is actually running.
@@ -135,7 +135,7 @@ impl PlyScene for MicCalibrationScene {
         self.handle_midi_event(channel, message);
     }
 
-    fn render(&mut self, ctx: &mut MacroquadContext) {
+    fn render(&mut self, ctx: &mut Context) {
         clear_background(Color::from_rgba(14, 16, 28, 255));
         let (mx, my) = vmouse();
         let down = is_mouse_button_down(MouseButton::Left);

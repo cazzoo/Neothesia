@@ -1,10 +1,10 @@
-//! PLY-specific scene implementations for Macroquad rendering
+//! Scene implementations: playing, Free Play and the score screen.
 //!
 //! This module provides PLY rendering implementations of all scenes,
-//! adapted from the WGPU versions to work with MacroquadContext.
+//! adapted from the WGPU versions to work with Context.
 
 use crate::{
-    context_macroquad::MacroquadContext,
+    context::Context,
     effects::{EffectsManager, ScreenFlash, ScreenShake},
     scoring::{LiveScoreTracker, StreakMilestone, TimingQuality},
     settings::SettingsPage,
@@ -17,7 +17,7 @@ use std::time::Duration;
 use crate::render::ply::PianoKeyboardRenderer;
 use crate::ui::components::{Header, NavItem};
 use crate::virtual_resolution::{vh, vmouse, vw};
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::config::Config;
 use neothesia_core::design::{colors, spacing};
 use piano_layout::KeyboardLayout;
@@ -26,10 +26,10 @@ const SIDEBAR_WIDTH: f32 = 256.0;
 /// PLY-specific scene trait
 pub trait PlyScene {
     /// Update the scene logic
-    fn update(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent>;
+    fn update(&mut self, ctx: &mut Context, delta: Duration) -> Option<NeothesiaEvent>;
 
-    /// Render the scene using PLY/Macroquad
-    fn render(&mut self, ctx: &mut MacroquadContext);
+    /// Render the scene (see `crate::gfx`).
+    fn render(&mut self, ctx: &mut Context);
 
     /// Handle MIDI input events (for visual feedback on virtual piano)
     fn handle_midi_event(&mut self, _channel: u8, _message: &midi_file::midly::MidiMessage) {
@@ -48,7 +48,7 @@ pub trait PlyScene {
     }
 
     /// Called when the background library scan has finished
-    fn on_library_updated(&mut self, _ctx: &mut MacroquadContext) {}
+    fn on_library_updated(&mut self, _ctx: &mut Context) {}
 
     /// The page this scene shows, for Back; `None` for screens that are not pages
     /// (playing, score, lesson cards, mic calibration).
@@ -63,7 +63,7 @@ pub trait PlyScene {
     }
 }
 
-/// Top bar button for Macroquad rendering
+/// Top bar button
 struct TopBarButton {
     x: f32,
     y: f32,
@@ -93,7 +93,7 @@ impl TopBarButton {
     }
 }
 
-/// PLY Playing Scene — full Macroquad top bar with playback controls
+/// PLY Playing Scene — full top bar with playback controls
 /// How long a LUMI key flashes after a press, in real seconds.
 const LUMI_FLASH_SECS: f32 = 0.15;
 
@@ -253,7 +253,7 @@ impl PlyPlayingScene {
     }
 
     /// Hand the driver this frame's song state and refresh the overlay.
-    fn feed_lumi(&mut self, ctx: &mut MacroquadContext) {
+    fn feed_lumi(&mut self, ctx: &mut Context) {
         self.lumi_excuse_range = if ctx.lumi_excuse { ctx.lumi.range() } else { None };
         self.lumi_overlay = (ctx.lumi.range(), ctx.lumi.pending_shift(), ctx.lumi.out_of_range_hint());
         let now = self.lumi_clock();
@@ -296,7 +296,7 @@ impl PlyPlayingScene {
         scene
     }
 
-    fn initialize_waterfall(&mut self, ctx: &mut MacroquadContext) {
+    fn initialize_waterfall(&mut self, ctx: &mut Context) {
         use crate::render::ply::waterfall::PlyWaterfallRenderer;
         use neothesia_core::waterfall::TrackChannelConfig;
 
@@ -671,7 +671,7 @@ impl PlyPlayingScene {
     }
 
     /// Returns the recorded run (`None` when the song has no file to record it under).
-    fn save_run(&mut self, ctx: &mut MacroquadContext) -> Option<crate::coach::recorder::RunRecord> {
+    fn save_run(&mut self, ctx: &mut Context) -> Option<crate::coach::recorder::RunRecord> {
         let key = match (&self.lesson, &self.song.path) {
             (Some(l), _) => l.play.song_key.clone(),
             (None, Some(path)) => path.to_string_lossy().into_owned(),
@@ -1096,7 +1096,7 @@ impl PlyPlayingScene {
         mx: f32,
         my: f32,
         mouse_just_pressed: bool,
-        ctx: &mut MacroquadContext,
+        ctx: &mut Context,
     ) -> Option<NeothesiaEvent> {
         if !mouse_just_pressed {
             return None;
@@ -1558,7 +1558,7 @@ impl PlyPlayingScene {
 
     fn handle_top_bar_click(
         &mut self,
-        ctx: &mut MacroquadContext,
+        ctx: &mut Context,
         mx: f32,
         my: f32,
     ) -> Option<NeothesiaEvent> {
@@ -1699,7 +1699,7 @@ impl PlyPlayingScene {
 }
 
 impl PlyPlayingScene {
-    fn update_inner(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent> {
+    fn update_inner(&mut self, ctx: &mut Context, delta: Duration) -> Option<NeothesiaEvent> {
         use midi_file::midly::{num::u7, MidiMessage};
 
         let dt = delta.as_secs_f32();
@@ -1959,7 +1959,7 @@ impl PlyPlayingScene {
     }
 
     /// Devices that took part in the run, for the "used" achievements.
-    fn run_devices(&self, ctx: &MacroquadContext) -> Vec<crate::progress::events::Feature> {
+    fn run_devices(&self, ctx: &Context) -> Vec<crate::progress::events::Feature> {
         use crate::progress::events::Feature;
         let mut v = Vec::new();
         if ctx.lumi.lights_available() {
@@ -1977,7 +1977,7 @@ impl PlyPlayingScene {
     }
 
     /// A run left before its end: report what was played if it was at least 30 s.
-    fn report_early_exit(&mut self, ctx: &mut MacroquadContext) {
+    fn report_early_exit(&mut self, ctx: &mut Context) {
         if self.run_reported {
             return;
         }
@@ -2010,7 +2010,7 @@ impl PlyPlayingScene {
 }
 
 impl PlyScene for PlyPlayingScene {
-    fn update(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent> {
+    fn update(&mut self, ctx: &mut Context, delta: Duration) -> Option<NeothesiaEvent> {
         // A long stall (window drag, debugger) is not play time.
         self.activity.tick(delta.as_secs_f32().min(0.5), self.paused);
         let event = self.update_inner(ctx, delta);
@@ -2055,7 +2055,7 @@ impl PlyScene for PlyPlayingScene {
         }
     }
 
-    fn render(&mut self, _ctx: &mut MacroquadContext) {
+    fn render(&mut self, _ctx: &mut Context) {
         clear_background(Self::COLOR_BACKGROUND);
 
         let (mx, my) = vmouse();
@@ -2109,7 +2109,7 @@ pub struct PlyFreeplayScene {
 }
 
 impl PlyFreeplayScene {
-    pub fn new(song: Option<Song>, ctx: &mut MacroquadContext) -> Self {
+    pub fn new(song: Option<Song>, ctx: &mut Context) -> Self {
         let config = Config::new();
         let range = config.piano_range();
         let keyboard_range = piano_layout::KeyboardRange::new(range.clone());
@@ -2177,7 +2177,7 @@ impl PlyFreeplayScene {
         }
     }
 
-    fn step_soundfont(&mut self, delta: i32, ctx: &mut MacroquadContext) {
+    fn step_soundfont(&mut self, delta: i32, ctx: &mut Context) {
         let list = crate::sound::catalog::freeplay_list(&self.banks, &self.preset_cache);
         let current = self.selected.as_ref().map(|(p, _)| p.as_path());
         let Some((path, (bank, program))) = crate::sound::catalog::walk_banks(&list, current, delta)
@@ -2199,22 +2199,22 @@ impl PlyFreeplayScene {
         self.selected = Some((path, (bank, program)));
     }
 
-    fn previous_soundfont(&mut self, ctx: &mut MacroquadContext) {
+    fn previous_soundfont(&mut self, ctx: &mut Context) {
         self.step_soundfont(-1, ctx);
     }
 
-    fn next_soundfont(&mut self, ctx: &mut MacroquadContext) {
+    fn next_soundfont(&mut self, ctx: &mut Context) {
         self.step_soundfont(1, ctx);
     }
 
-    fn decrease_audio_gain(&mut self, ctx: &mut MacroquadContext) {
+    fn decrease_audio_gain(&mut self, ctx: &mut Context) {
         self.audio_gain = (self.audio_gain - 0.1).max(0.0);
         ctx.config.synth_config.set_audio_gain(self.audio_gain);
         ctx.output_manager.connection().set_gain(self.audio_gain);
         let _ = ctx.config.save();
     }
 
-    fn increase_audio_gain(&mut self, ctx: &mut MacroquadContext) {
+    fn increase_audio_gain(&mut self, ctx: &mut Context) {
         self.audio_gain = self.audio_gain + 0.1;
         ctx.config.synth_config.set_audio_gain(self.audio_gain);
         ctx.output_manager.connection().set_gain(self.audio_gain);
@@ -2398,7 +2398,7 @@ impl PlyFreeplayScene {
     }
 }
 impl PlyFreeplayScene {
-    fn update_inner(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent> {
+    fn update_inner(&mut self, ctx: &mut Context, delta: Duration) -> Option<NeothesiaEvent> {
         use midi_file::midly::MidiMessage;
 
         self.preset_cache.poll();
@@ -2524,7 +2524,7 @@ impl PlyScene for PlyFreeplayScene {
         self.on_midi(message);
     }
 
-    fn update(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent> {
+    fn update(&mut self, ctx: &mut Context, delta: Duration) -> Option<NeothesiaEvent> {
         self.active_secs += delta.as_secs_f32().min(0.5);
         let event = self.update_inner(ctx, delta);
         if matches!(&event, Some(e) if !matches!(e, NeothesiaEvent::MidiInput { .. }))
@@ -2539,7 +2539,7 @@ impl PlyScene for PlyFreeplayScene {
         event
     }
 
-    fn render(&mut self, _ctx: &mut MacroquadContext) {
+    fn render(&mut self, _ctx: &mut Context) {
         clear_background(Color::new(0.055, 0.055, 0.075, 1.0));
         let screen_w = vw();
         let screen_h = vh();
@@ -2642,7 +2642,7 @@ impl PlyScoreScene {
     }
 
     /// Build the coach panel from the recorded runs (once).
-    fn load_coach_panel(&mut self, ctx: &mut MacroquadContext) {
+    fn load_coach_panel(&mut self, ctx: &mut Context) {
         self.panel_loaded = true;
         let Some(path) = self.song.path.clone() else {
             return;
@@ -2659,7 +2659,7 @@ impl PlyScoreScene {
     /// the flagged passages, and any flagged passage that has since improved.
     fn report_analysis(
         &self,
-        ctx: &mut MacroquadContext,
+        ctx: &mut Context,
         key: &str,
         bars: &crate::coach::bars::BarMap,
         advice: &crate::coach::advice::Advice,
@@ -2756,7 +2756,7 @@ impl PlyScoreScene {
 
     /// Draw a glassmorphism-style card with rounded corners
     fn draw_glass_card(x: f32, y: f32, w: f32, h: f32, color: &Color) {
-        use macroquad::prelude::*;
+        use crate::gfx::prelude::*;
 
         let border_radius = 12.0;
 
@@ -2802,8 +2802,8 @@ impl PlyScoreScene {
 }
 
 impl PlyScene for PlyScoreScene {
-    fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
-        use macroquad::prelude::*;
+    fn update(&mut self, ctx: &mut Context, _delta: Duration) -> Option<NeothesiaEvent> {
+        use crate::gfx::prelude::*;
 
         if !self.panel_loaded {
             self.load_coach_panel(ctx);
@@ -2871,8 +2871,8 @@ impl PlyScene for PlyScoreScene {
         None
     }
 
-    fn render(&mut self, _ctx: &mut MacroquadContext) {
-        use macroquad::prelude::*;
+    fn render(&mut self, _ctx: &mut Context) {
+        use crate::gfx::prelude::*;
 
         // Sonic Obsidian Design System Colors
         let bg_color = Color::from_rgba(14, 14, 19, 255); // #0e0e13

@@ -6,7 +6,7 @@ use crate::coach::analysis::{coach_text, WeakSection};
 use crate::course::Course;
 use crate::scene::courses::ui;
 use crate::scene::ply_fonts;
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::design::colors;
 
 /// What the player chose on the panel.

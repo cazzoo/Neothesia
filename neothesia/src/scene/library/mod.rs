@@ -4,14 +4,14 @@ pub mod list_page;
 pub mod selected_page;
 
 use crate::{
-    context_macroquad::MacroquadContext,
+    context::Context,
     scene::ply_scene::PlyScene,
     song_library::SongRepository,
     song::Song,
     virtual_resolution::vmouse,
     NeothesiaEvent,
 };
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use std::time::Duration;
 
 pub struct PlySongLibraryScene {
@@ -30,7 +30,7 @@ impl PlySongLibraryScene {
         }
     }
 
-    pub fn load_songs(&mut self, ctx: &mut MacroquadContext) {
+    pub fn load_songs(&mut self, ctx: &mut Context) {
         use crate::song_library::{FilterState, SortPreference};
         // Once per scene (and again after a library scan), even when the library is empty:
         // an empty library used to be re-queried, and logged, on every frame.
@@ -49,12 +49,12 @@ impl PlySongLibraryScene {
 }
 
 impl PlyScene for PlySongLibraryScene {
-    fn on_library_updated(&mut self, ctx: &mut MacroquadContext) {
+    fn on_library_updated(&mut self, ctx: &mut Context) {
         self.load_songs(ctx);
     }
 
-    fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
-        use macroquad::prelude::*;
+    fn update(&mut self, ctx: &mut Context, _delta: Duration) -> Option<NeothesiaEvent> {
+        use crate::gfx::prelude::*;
 
         if !self.loaded {
             self.load_songs(ctx);
@@ -71,7 +71,7 @@ impl PlyScene for PlySongLibraryScene {
         Some(crate::nav::Route::Library)
     }
 
-    fn render(&mut self, _ctx: &mut MacroquadContext) {
+    fn render(&mut self, _ctx: &mut Context) {
         let (mx, my) = vmouse();
         let mouse_pressed = is_mouse_button_pressed(MouseButton::Left);
         let mouse_down = is_mouse_button_down(MouseButton::Left);
@@ -136,8 +136,8 @@ impl PlySongSelectedScene {
 }
 
 impl PlyScene for PlySongSelectedScene {
-    fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
-        use macroquad::prelude::*;
+    fn update(&mut self, ctx: &mut Context, _delta: Duration) -> Option<NeothesiaEvent> {
+        use crate::gfx::prelude::*;
 
         if !self.progress_loaded {
             self.progress_loaded = true;
@@ -164,7 +164,7 @@ impl PlyScene for PlySongSelectedScene {
         self.song.clone().map(|s| crate::nav::Route::Song(Box::new(s)))
     }
 
-    fn render(&mut self, _ctx: &mut MacroquadContext) {
+    fn render(&mut self, _ctx: &mut Context) {
         if let Some(page) = &mut self.page {
             let (mx, my) = vmouse();
             let mouse_pressed = is_mouse_button_pressed(MouseButton::Left);

@@ -1,4 +1,4 @@
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::design::{colors, radius, sizes, spacing};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

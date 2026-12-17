@@ -8,7 +8,7 @@
 //! - Keyboard input synchronization
 
 use crate::virtual_resolution::{vh, vw};
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::config::Config;
 use piano_layout::KeyboardLayout;
 use serde::{Deserialize, Serialize};
@@ -1421,7 +1421,7 @@ impl PianoKeyboardRenderer {
         draw_rectangle(x1 - t, y0, t, y1 - y0, accent);
 
         if let Some(dir) = shift {
-            // ASCII only: the default macroquad font has no arrow glyphs.
+            // ASCII labels.
             let text = if dir > 0 { "LUMI octave UP" } else { "LUMI octave DOWN" };
             let size = 22.0;
             let w = measure_text(text, crate::scene::ply_fonts::body_font(), size as u16, 1.0).width;

@@ -1,7 +1,7 @@
 //! Courses screen (course list, unit path, lesson details) and Today's practice.
 
 use super::{chord_warning, hand_name, is_mic_only, load_all_courses, today, ui};
-use crate::context_macroquad::MacroquadContext;
+use crate::context::Context;
 use crate::course::{
     Course, Hands, LessonProgress, PracticePart, is_unlocked, todays_practice,
 };
@@ -10,11 +10,11 @@ use crate::ui::components::{Header, NavItem};
 use crate::virtual_resolution::{vh, vmouse, vw};
 use ui::BELOW_HEADER as T;
 use crate::NeothesiaEvent;
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::design::colors;
 use std::time::Duration;
 
-fn load_progress(ctx: &MacroquadContext, courses: &[Course]) -> Vec<Vec<LessonProgress>> {
+fn load_progress(ctx: &Context, courses: &[Course]) -> Vec<Vec<LessonProgress>> {
     courses
         .iter()
         .map(|c| {
@@ -53,7 +53,7 @@ pub struct CoursesScene {
 }
 
 impl CoursesScene {
-    pub fn new(ctx: &mut MacroquadContext) -> Self {
+    pub fn new(ctx: &mut Context) -> Self {
         ctx.lesson = None;
         ctx.practice_run = false;
         ctx.practice_queue.clear();
@@ -97,7 +97,7 @@ impl PlyScene for CoursesScene {
         Some(crate::nav::Route::Courses { course })
     }
 
-    fn update(&mut self, _ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
+    fn update(&mut self, _ctx: &mut Context, _delta: Duration) -> Option<NeothesiaEvent> {
         let (_, wheel) = mouse_wheel();
         self.scroll = (self.scroll - wheel * 20.0).max(0.0);
 
@@ -107,7 +107,7 @@ impl PlyScene for CoursesScene {
         self.pending.take()
     }
 
-    fn render(&mut self, _ctx: &mut MacroquadContext) {
+    fn render(&mut self, _ctx: &mut Context) {
         clear_background(ui::rgb(colors::BACKGROUND));
         let input = ui::content_input();
         let left = 80.0;
@@ -302,7 +302,7 @@ pub struct PracticeScene {
 }
 
 impl PracticeScene {
-    pub fn new(ctx: &mut MacroquadContext) -> Self {
+    pub fn new(ctx: &mut Context) -> Self {
         ctx.lesson = None;
         ctx.practice_run = false;
         ctx.practice_queue.clear();
@@ -335,14 +335,14 @@ impl PlyScene for PracticeScene {
         Some(crate::nav::Route::Practice)
     }
 
-    fn update(&mut self, _ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
+    fn update(&mut self, _ctx: &mut Context, _delta: Duration) -> Option<NeothesiaEvent> {
         if is_key_pressed(KeyCode::Escape) {
             return Some(NeothesiaEvent::Back);
         }
         self.pending.take()
     }
 
-    fn render(&mut self, ctx: &mut MacroquadContext) {
+    fn render(&mut self, ctx: &mut Context) {
         clear_background(ui::rgb(colors::BACKGROUND));
         let input = ui::content_input();
         let left = 80.0;

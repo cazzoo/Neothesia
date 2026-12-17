@@ -1,7 +1,7 @@
-use crate::{context_macroquad::MacroquadContext, settings::SettingsPage, NeothesiaEvent};
+use crate::{context::Context, settings::SettingsPage, NeothesiaEvent};
 use std::time::Duration;
 
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::design::{colors, spacing};
 
 use super::PlyScene;
@@ -47,7 +47,7 @@ impl PlySettingsScene {
         }
     }
 
-    pub fn initialize(&mut self, ctx: &mut MacroquadContext) {
+    pub fn initialize(&mut self, ctx: &mut Context) {
         let folders = ctx.config.synth_config.soundfont_folders().to_vec();
         log::info!(
             "Initializing settings with {} soundfont folders",
@@ -57,7 +57,7 @@ impl PlySettingsScene {
 
     fn handle_settings_interaction(
         &mut self,
-        ctx: &mut MacroquadContext,
+        ctx: &mut Context,
         interaction: crate::settings::SettingsInteraction,
     ) {
         use crate::settings::SettingsInteraction;
@@ -254,7 +254,7 @@ impl PlySettingsScene {
         }
     }
 
-    fn pick_song_directory(&mut self, ctx: &mut MacroquadContext) {
+    fn pick_song_directory(&mut self, ctx: &mut Context) {
         if let Some(folder) = rfd::FileDialog::new().pick_folder() {
             log::info!("Selected song directory: {:?}", folder);
             ctx.config.add_song_directory(folder);
@@ -262,7 +262,7 @@ impl PlySettingsScene {
         }
     }
 
-    fn pick_soundfont_folder(&mut self, ctx: &mut MacroquadContext) {
+    fn pick_soundfont_folder(&mut self, ctx: &mut Context) {
         if let Some(folder) = rfd::FileDialog::new().pick_folder() {
             log::info!("Selected soundfont folder: {:?}", folder);
             ctx.config.synth_config.add_soundfont_folder(folder);
@@ -271,7 +271,7 @@ impl PlySettingsScene {
     }
 
     /// Makes sure a bank is selected so tone edits have a bank to belong to.
-    fn ensure_selection(&mut self, ctx: &mut MacroquadContext) -> Option<std::path::PathBuf> {
+    fn ensure_selection(&mut self, ctx: &mut Context) -> Option<std::path::PathBuf> {
         if let Some(sel) = ctx.config.bank_selection() {
             return Some(sel.path.clone());
         }
@@ -306,7 +306,7 @@ impl PlySettingsScene {
         }
     }
 
-    fn poll_import(&mut self, ctx: &mut MacroquadContext) {
+    fn poll_import(&mut self, ctx: &mut Context) {
         let Some(rx) = &self.import_rx else {
             return;
         };
@@ -333,7 +333,7 @@ impl PlySettingsScene {
         }
     }
 
-    fn cycle_output_device(&mut self, ctx: &mut MacroquadContext) {
+    fn cycle_output_device(&mut self, ctx: &mut Context) {
         let outputs = ctx.output_manager.outputs();
         if outputs.is_empty() {
             log::info!("No MIDI output devices available");
@@ -364,7 +364,7 @@ impl PlyScene for PlySettingsScene {
         Some(crate::nav::Route::Settings)
     }
 
-    fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
+    fn update(&mut self, ctx: &mut Context, _delta: Duration) -> Option<NeothesiaEvent> {
         self.poll_import(ctx);
 
         if let Some(nav_event) = self.pending_nav_event.take() {
@@ -378,7 +378,7 @@ impl PlyScene for PlySettingsScene {
         None
     }
 
-    fn render(&mut self, ctx: &mut MacroquadContext) {
+    fn render(&mut self, ctx: &mut Context) {
         clear_background(Color::new(0.055, 0.055, 0.075, 1.0));
 
         let screen_w = vw();

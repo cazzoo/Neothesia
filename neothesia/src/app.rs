@@ -1,30 +1,18 @@
-//! Macroquad-based Neothesia main entry point
-//!
-//! This file replaces the winit+WGPU system with macroquad for full PLY rendering integration.
+//! The app: pages, navigation, devices and the LUMI, run as an eframe app.
 
-use macroquad::prelude::*;
 use std::time::Duration;
 
-/// Create the Macroquad configuration with anti-aliasing enabled
-fn create_conf() -> Conf {
-    Conf {
-        window_title: "Neothesia".to_string(),
-        window_width: 1280,
-        window_height: 720,
-        sample_count: 4,
-        ..Default::default()
-    }
-}
+use crate::gfx::prelude::*;
 
 // Use existing modules from crate root
-use crate::context_macroquad::MacroquadContext;
+use crate::context::Context;
 use crate::song::Song;
 use crate::nav::{History, Route, RouteKey};
 use crate::scene::{PlyScene, PlyPlayingScene, PlyFreeplayScene, PlyScoreScene, PlySettingsScene, PlySongLibraryScene, PlySongSelectedScene};
 use crate::NeothesiaEvent;
 
-struct MacroquadNeothesia {
-    context: MacroquadContext,
+struct Sonicthesia {
+    context: Context,
     current_scene: Box<dyn PlyScene>,
     event_queue: Vec<NeothesiaEvent>,
     /// Pages the player left, for Back.
@@ -58,13 +46,13 @@ fn destination(event: &NeothesiaEvent) -> Option<Option<RouteKey>> {
     })
 }
 
-impl MacroquadNeothesia {
+impl Sonicthesia {
     fn new() -> Self {
-        let context = MacroquadContext::new();
+        let context = Context::new();
         // A song file given on the command line opens its page (Back leads to the Library);
         // otherwise the app starts on the Library.
         let song = if std::env::args().len() > 1 {
-            Song::from_env_macroquad(&context)
+            Song::from_env(&context)
         } else {
             None
         };
@@ -416,8 +404,94 @@ impl MacroquadNeothesia {
     }
 }
 
-#[macroquad::main(create_conf)]
-pub async fn main() {
+/// Runs [`Sonicthesia`] inside eframe and keeps the frame statistics.
+struct EguiApp {
+    app: Sonicthesia,
+    stats: crate::frame_stats::FrameStats,
+    log_every: Option<f64>,
+    last_log: f64,
+    last_frame: std::time::Instant,
+    shut_down: bool,
+}
+
+impl EguiApp {
+    fn frame(&mut self, cpu: Duration) {
+        let delta = self.last_frame.elapsed();
+        self.last_frame = std::time::Instant::now();
+
+        if is_key_pressed(KeyCode::F3) {
+            self.stats.visible = !self.stats.visible;
+        }
+
+        let t0 = std::time::Instant::now();
+        self.app.update(delta);
+        let t1 = std::time::Instant::now();
+        self.app.render();
+        self.stats.draw();
+        let t2 = std::time::Instant::now();
+        self.stats.push(crate::frame_stats::Frame {
+            total: delta,
+            update: t1 - t0,
+            render: t2 - t1,
+            cpu,
+        });
+
+        if let Some(every) = self.log_every
+            && get_time() - self.last_log >= every
+        {
+            self.last_log = get_time();
+            eprintln!(
+                "[FRAME] t={:.0}s scene={} {} rss={}MB",
+                self.last_log,
+                self.app.current_scene.debug_name(),
+                self.stats.label(),
+                crate::frame_stats::rss_mb().map_or("?".into(), |m| format!("{m:.0}"))
+            );
+        }
+    }
+
+    /// Leave LUMI API mode once, however the app ends.
+    fn shutdown(&mut self) {
+        if !std::mem::replace(&mut self.shut_down, true) {
+            self.app.shutdown();
+        }
+    }
+}
+
+impl eframe::App for EguiApp {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        crate::gfx::begin_frame(&ctx);
+        // CPU time of the previous frame, egui's own work included.
+        let cpu = Duration::from_secs_f32(frame.info().cpu_usage.unwrap_or(0.0));
+        self.frame(cpu);
+        crate::gfx::end_frame();
+
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.shutdown();
+        }
+        // The game animates every frame; vsync paces it.
+        ctx.request_repaint();
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.shutdown();
+    }
+}
+
+/// OpenGL by default; `SONICTHESIA_RENDERER=wgpu` uses wgpu (Vulkan, Metal, DX12).
+fn renderer() -> eframe::Renderer {
+    match std::env::var("SONICTHESIA_RENDERER").as_deref() {
+        Ok("wgpu") => eframe::Renderer::Wgpu,
+        _ => eframe::Renderer::Glow,
+    }
+}
+
+pub fn main() {
     // Warnings and errors only by default; RUST_LOG (e.g. RUST_LOG=info) still overrides.
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("warn"),
@@ -426,60 +500,35 @@ pub async fn main() {
 
     crate::lumi_driver::panic_hook::install();
 
-    // Initialize custom fonts for Sonic Obsidian design
-    crate::scene::ply_fonts::init_fonts().await;
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Neothesia")
+            .with_inner_size([1280.0, 720.0])
+            .with_min_inner_size([640.0, 360.0]),
+        renderer: renderer(),
+        ..Default::default()
+    };
 
-    // Window close must not kill the process before `app.shutdown()` ends LUMI API mode.
-    prevent_quit();
-
-    let mut app = MacroquadNeothesia::new();
-    let mut last_frame_time = std::time::Instant::now();
-    let mut stats = crate::frame_stats::FrameStats::default();
-    let log_every = crate::frame_stats::log_interval_from_env();
-    let mut last_log = get_time();
-
-    loop {
-        let delta = last_frame_time.elapsed();
-        last_frame_time = std::time::Instant::now();
-
-        // A window close is held back by `prevent_quit` so the LUMI can be released first.
-        if is_quit_requested() {
-            break;
-        }
-
-        if is_key_pressed(KeyCode::F3) {
-            stats.visible = !stats.visible;
-        }
-
-        let t0 = std::time::Instant::now();
-        app.update(delta);
-        let t1 = std::time::Instant::now();
-        app.render();
-        stats.draw();
-        let t2 = std::time::Instant::now();
-        stats.push(crate::frame_stats::Frame {
-            total: delta,
-            update: t1 - t0,
-            render: t2 - t1,
-        });
-
-        if let Some(every) = log_every
-            && get_time() - last_log >= every
-        {
-            last_log = get_time();
-            eprintln!(
-                "[FRAME] t={:.0}s scene={} {} rss={}MB",
-                last_log,
-                app.current_scene.debug_name(),
-                stats.label(),
-                crate::frame_stats::rss_mb().map_or("?".into(), |m| format!("{m:.0}"))
-            );
-        }
-
-        next_frame().await;
+    let result = eframe::run_native(
+        "Neothesia",
+        options,
+        Box::new(|cc| {
+            cc.egui_ctx.set_fonts(crate::gfx::font_definitions());
+            Ok(Box::new(EguiApp {
+                app: Sonicthesia::new(),
+                stats: crate::frame_stats::FrameStats::default(),
+                log_every: crate::frame_stats::log_interval_from_env(),
+                last_log: get_time(),
+                last_frame: std::time::Instant::now(),
+                shut_down: false,
+            }))
+        }),
+    );
+    if let Err(e) = result {
+        log::error!("The window could not be opened: {e}");
+        eprintln!("The window could not be opened: {e}");
+        std::process::exit(1);
     }
-
-    app.shutdown();
 }
 
 #[cfg(test)]

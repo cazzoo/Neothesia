@@ -1,11 +1,11 @@
 //! The lesson flow around the playing scene: instruction card, between-rung and offer
-//! cards, and the result screen. The ladder state lives in `MacroquadContext::lesson`.
+//! cards, and the result screen. The ladder state lives in `Context::lesson`.
 
 use super::{
     DrillInfo, LessonPlay, LessonSession, chord_warning, hand_name, is_mic_only, lesson_tracks,
     load_all_courses, today, ui,
 };
-use crate::context_macroquad::MacroquadContext;
+use crate::context::Context;
 use crate::course::{
     Course, Hands, Ladder, LessonProgress, Unit, Offer, RungOutcome, is_unlocked, lesson_notes, lesson_song,
     lesson_stars,
@@ -15,7 +15,7 @@ use crate::ui::components::{Header, NavItem};
 use crate::virtual_resolution::vmouse;
 use ui::BELOW_HEADER as T;
 use crate::NeothesiaEvent;
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::design::colors;
 use std::time::Duration;
 
@@ -43,7 +43,7 @@ fn exit_event(_drill: bool) -> NeothesiaEvent {
 }
 
 /// The lesson cards highlight the tab the lesson belongs to.
-fn header_for(ctx: &MacroquadContext) -> Header {
+fn header_for(ctx: &Context) -> Header {
     let tab = if ctx.lesson.as_ref().is_some_and(|s| s.drill.is_some()) {
         NavItem::Library
     } else if ctx.practice_run {
@@ -78,7 +78,7 @@ fn next_rung_text(s: &LessonSession) -> String {
 impl LessonScene {
     /// Start a lesson: build its ladder in the context and show the instruction card.
     /// `None` when the lesson cannot be found or rendered (the user sees a toast).
-    pub fn begin(ctx: &mut MacroquadContext, course_id: &str, lesson_id: &str) -> Option<Self> {
+    pub fn begin(ctx: &mut Context, course_id: &str, lesson_id: &str) -> Option<Self> {
         let courses = load_all_courses();
         let Some(course) = courses.into_iter().find(|c| c.id == course_id) else {
             ctx.toast.show("Course not found".to_string());
@@ -118,7 +118,7 @@ impl LessonScene {
 
     /// Start a drill on a weak passage of the song at `song_path`.
     pub fn begin_drill(
-        ctx: &mut MacroquadContext,
+        ctx: &mut Context,
         song_path: &std::path::Path,
         section: &crate::coach::analysis::WeakSection,
     ) -> Option<Self> {
@@ -159,7 +159,7 @@ impl LessonScene {
     }
 
     /// Report a finished rung and decide which card comes next.
-    pub fn after_rung(ctx: &mut MacroquadContext, accuracy: f32) -> Option<Self> {
+    pub fn after_rung(ctx: &mut Context, accuracy: f32) -> Option<Self> {
         let mic_only = is_mic_only(&ctx.midi_input.devices());
         let s = ctx.lesson.as_mut()?;
         s.last_accuracy = accuracy;
@@ -215,7 +215,7 @@ impl LessonScene {
     }
 
     /// Save stars, accuracy and the review step; returns the result phase.
-    fn finish(ctx: &mut MacroquadContext) -> Phase {
+    fn finish(ctx: &mut Context) -> Phase {
         let Some(s) = ctx.lesson.as_ref() else {
             return Phase::Instruction;
         };
@@ -272,7 +272,7 @@ impl LessonScene {
     }
 
     /// Today's practice ends with its last part, but only pays if a part was actually passed.
-    fn finish_practice_if_last(ctx: &mut MacroquadContext) {
+    fn finish_practice_if_last(ctx: &mut Context) {
         let earned = crate::progress::events::practice_earned(ctx.practice_run, ctx.practice_queue.is_empty(), ctx.practice_passed);
         if ctx.practice_run && ctx.practice_queue.is_empty() {
             ctx.practice_run = false;
@@ -284,7 +284,7 @@ impl LessonScene {
     }
 
     /// Event that plays the current rung.
-    fn start_rung(&self, ctx: &mut MacroquadContext) -> Option<NeothesiaEvent> {
+    fn start_rung(&self, ctx: &mut Context) -> Option<NeothesiaEvent> {
         let s = ctx.lesson.as_ref()?;
         let lesson = s.lesson()?;
         let rung = s.ladder.current()?;
@@ -333,7 +333,7 @@ impl LessonScene {
     }
 
     /// Where "Next" leads: the practice queue, else the next unlocked lesson of the course.
-    fn next_target(ctx: &MacroquadContext) -> Option<(String, String)> {
+    fn next_target(ctx: &Context) -> Option<(String, String)> {
         if ctx.lesson.as_ref().is_some_and(|s| s.drill.is_some()) {
             return None;
         }
@@ -349,7 +349,7 @@ impl LessonScene {
     }
 
     /// Move on after Next or Skip.
-    fn go_next(ctx: &mut MacroquadContext) -> NeothesiaEvent {
+    fn go_next(ctx: &mut Context) -> NeothesiaEvent {
         match Self::next_target(ctx) {
             Some((course_id, lesson_id)) => {
                 if !ctx.practice_queue.is_empty() {
@@ -361,7 +361,7 @@ impl LessonScene {
         }
     }
 
-    fn skip(ctx: &mut MacroquadContext) -> NeothesiaEvent {
+    fn skip(ctx: &mut Context) -> NeothesiaEvent {
         Self::finish_practice_if_last(ctx);
         if let Some(s) = ctx.lesson.as_ref().filter(|s| s.drill.is_none()) {
             let repo = &ctx.song_library_db;
@@ -381,14 +381,14 @@ impl LessonScene {
 }
 
 impl PlyScene for LessonScene {
-    fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
+    fn update(&mut self, ctx: &mut Context, _delta: Duration) -> Option<NeothesiaEvent> {
         if is_key_pressed(KeyCode::Escape) {
             return Some(exit_event(ctx.lesson.as_ref().is_some_and(|s| s.drill.is_some())));
         }
         self.pending.take()
     }
 
-    fn render(&mut self, ctx: &mut MacroquadContext) {
+    fn render(&mut self, ctx: &mut Context) {
         clear_background(ui::rgb(colors::BACKGROUND));
         self.render_card(ctx);
         let (mx, my) = vmouse();
@@ -399,7 +399,7 @@ impl PlyScene for LessonScene {
 }
 
 impl LessonScene {
-    fn render_card(&mut self, ctx: &mut MacroquadContext) {
+    fn render_card(&mut self, ctx: &mut Context) {
         let input = ui::content_input();
         let left = 80.0;
         let Some(s) = ctx.lesson.as_ref() else {

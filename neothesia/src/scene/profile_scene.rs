@@ -1,7 +1,7 @@
 //! Profile screen: level, streak, 12-week calendar, challenges, achievements and totals.
 
 use crate::NeothesiaEvent;
-use crate::context_macroquad::MacroquadContext;
+use crate::context::Context;
 use crate::progress::achievements::AchGroup;
 use crate::progress::engine::ProfileSnapshot;
 use crate::progress::toasts::challenge_title;
@@ -10,7 +10,7 @@ use crate::scene::ply_fonts;
 use crate::scene::ply_scene::PlyScene;
 use crate::ui::components::{Header, NavItem};
 use crate::virtual_resolution::{vh, vmouse, vw};
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::design::colors;
 use std::time::Duration;
 
@@ -24,7 +24,7 @@ pub struct ProfileScene {
 }
 
 impl ProfileScene {
-    pub fn new(ctx: &mut MacroquadContext) -> Self {
+    pub fn new(ctx: &mut Context) -> Self {
         ctx.progress_touch();
         Self {
             snap: ctx.progress.as_ref().map(|e| e.snapshot()),
@@ -55,7 +55,7 @@ impl PlyScene for ProfileScene {
         Some(crate::nav::Route::Profile)
     }
 
-    fn update(&mut self, _ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
+    fn update(&mut self, _ctx: &mut Context, _delta: Duration) -> Option<NeothesiaEvent> {
         if is_key_pressed(KeyCode::Escape) {
             return Some(NeothesiaEvent::Back);
         }
@@ -63,7 +63,7 @@ impl PlyScene for ProfileScene {
         self.pending.take()
     }
 
-    fn render(&mut self, ctx: &mut MacroquadContext) {
+    fn render(&mut self, ctx: &mut Context) {
         clear_background(ui::rgb(colors::BACKGROUND));
         self.render_content(ctx);
         // Drawn last: scrolled content passes under it.
@@ -79,7 +79,7 @@ impl PlyScene for ProfileScene {
 }
 
 impl ProfileScene {
-    fn render_content(&mut self, ctx: &mut MacroquadContext) {
+    fn render_content(&mut self, ctx: &mut Context) {
         let input = ui::content_input();
         let Some(snap) = self.snap.clone() else {
             ui::title("Profile", LEFT, 80.0 + ui::BELOW_HEADER);

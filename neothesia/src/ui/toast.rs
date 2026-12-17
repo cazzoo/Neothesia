@@ -1,4 +1,4 @@
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use std::time::Instant;
 
 use crate::scene::ply_fonts;

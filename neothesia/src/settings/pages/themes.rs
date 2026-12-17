@@ -2,7 +2,7 @@ use crate::scene::ply_fonts;
 use crate::settings::interaction::SettingsInteraction;
 use crate::settings::page::SettingsPage;
 use crate::ui::components::{ColorPicker, GlassPanel, ThemeCard};
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::config::Config;
 use neothesia_core::design::{colors, effects, radius, sizes, spacing, themes};
 

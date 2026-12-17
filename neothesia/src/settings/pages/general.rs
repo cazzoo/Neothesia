@@ -5,7 +5,7 @@ use crate::ui::components::status_chip::ChipVariant;
 use crate::ui::components::{
     GlassPanel, SectionHeader, SettingCard, StatusChip, StorageIndicator, ThemeCard,
 };
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::config::Config;
 use neothesia_core::design::{colors, effects, radius, sizes, spacing, themes};
 

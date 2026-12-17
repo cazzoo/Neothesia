@@ -1,5 +1,5 @@
 use crate::scene::ply_fonts;
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::design::colors;
 
 pub struct StarRating {

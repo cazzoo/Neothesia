@@ -1,44 +1,42 @@
-//! Macroquad-based context for PLY rendering
-//!
-//! This replaces the WGPU-dependent Context with a macroquad-based version.
+//! The app context shared by all scenes: devices, audio, library, progress.
 
 use crate::{
-    midi_input_macroquad::MacroquadMidiInputManager,
+    midi_input::MidiInputManager,
     output_manager::OutputManager,
-    song_library::{SongLibraryDatabase, SongRepository},
+    song_library::SongLibraryDatabase,
     ui::toast::ToastManager,
 };
 
 use neothesia_core::config::Config;
 
-/// Simplified PLY input handler for macroquad (doesn't use winit)
-pub struct MacroquadPlyInputHandler {
+/// Placeholder input handler (input is read through `crate::gfx`).
+pub struct InputHandler {
     // For now, this is a placeholder
-    // In the future, we'll integrate macroquad's input system here
+    // Input is read per frame through `crate::gfx`.
 }
 
-impl MacroquadPlyInputHandler {
+impl InputHandler {
     pub fn new() -> Self {
-        log::info!("🎯 PLY Input Handler initialized (Macroquad version)");
+        log::info!("🎯 PLY Input Handler initialized ");
         Self {}
     }
 
     pub fn update(&mut self) {
-        // Update input state using macroquad's input system
+        // Nothing to do: `crate::gfx` reads input each frame.
         // For now, this is a placeholder
     }
 }
 
-/// Macroquad-based context, replacing WGPU with macroquad rendering
-pub struct MacroquadContext {
-    /// Window state (adapted for macroquad)
-    pub window_state: MacroquadWindowState,
+/// State shared by every scene.
+pub struct Context {
+    /// Window size
+    pub window_state: WindowState,
 
     /// Output manager (audio/MIDI)
     pub output_manager: OutputManager,
 
-    /// PLY input handler (macroquad version)
-    pub ply_input_handler: MacroquadPlyInputHandler,
+    /// Input handler
+    pub ply_input_handler: InputHandler,
 
     /// Application configuration
     pub config: Config,
@@ -49,7 +47,7 @@ pub struct MacroquadContext {
     /// Last frame timestamp
     pub frame_timestamp: std::time::Instant,
 
-    pub midi_input: MacroquadMidiInputManager,
+    pub midi_input: MidiInputManager,
 
     /// Drives the first connected LUMI (key lights during songs).
     pub lumi: crate::lumi_driver::LumiDriver,
@@ -90,16 +88,16 @@ pub struct MacroquadContext {
     pub library_scan: Option<crate::song_library::BackgroundScan>,
 
     #[cfg(debug_assertions)]
-    pub fps_ticker: MacroquadFpsTicker,
+    pub fps_ticker: FpsTicker,
 }
 
-impl Drop for MacroquadContext {
+impl Drop for Context {
     fn drop(&mut self) {
         self.config.save();
     }
 }
 
-impl MacroquadContext {
+impl Context {
     pub fn new() -> Self {
         let config = Config::new();
 
@@ -117,8 +115,8 @@ impl MacroquadContext {
             })
         });
 
-        let window_state = MacroquadWindowState::new();
-        let ply_input_handler = MacroquadPlyInputHandler::new();
+        let window_state = WindowState::new();
+        let ply_input_handler = InputHandler::new();
 
         let mut output_manager: OutputManager = Default::default();
 
@@ -132,7 +130,7 @@ impl MacroquadContext {
             log::info!("Connected to synth output");
         }
 
-        let midi_input = MacroquadMidiInputManager::new(&config);
+        let midi_input = MidiInputManager::new(&config);
 
         let mut lumi = crate::lumi_driver::LumiDriver::new();
         for d in config.known_devices() {
@@ -167,7 +165,7 @@ impl MacroquadContext {
             library_scan: None,
 
             #[cfg(debug_assertions)]
-            fps_ticker: MacroquadFpsTicker::new(),
+            fps_ticker: FpsTicker::new(),
         };
 
         let (now, offset) = crate::progress::clock_now();
@@ -222,7 +220,7 @@ impl MacroquadContext {
     }
 
     pub fn resize(&mut self) {
-        // Macroquad handles window resizing automatically
+        // The window size is read each frame.
         // Just update our state tracking
         self.window_state.update();
     }
@@ -245,29 +243,29 @@ impl MacroquadContext {
     }
 }
 
-/// Window state adapted for macroquad
-pub struct MacroquadWindowState {
-    pub logical_size: macroquad::math::Vec2,
-    pub physical_size: macroquad::math::Vec2,
+/// Window size, read from the current frame.
+pub struct WindowState {
+    pub logical_size: crate::gfx::Vec2,
+    pub physical_size: crate::gfx::Vec2,
     pub scale_factor: f32,
 }
 
-impl MacroquadWindowState {
+impl WindowState {
     pub fn new() -> Self {
         Self {
-            logical_size: macroquad::math::Vec2::new(1280.0, 720.0),
-            physical_size: macroquad::math::Vec2::new(1280.0, 720.0),
+            logical_size: crate::gfx::Vec2::new(1280.0, 720.0),
+            physical_size: crate::gfx::Vec2::new(1280.0, 720.0),
             scale_factor: 1.0,
         }
     }
 
     pub fn update(&mut self) {
-        // Macroquad handles screen size automatically
+        // Read from the current frame.
         // We'll update our tracking
-        let width = macroquad::prelude::screen_width();
-        let height = macroquad::prelude::screen_height();
-        self.logical_size = macroquad::math::Vec2::new(width, height);
-        self.physical_size = macroquad::math::Vec2::new(width, height);
+        let width = crate::gfx::screen_width();
+        let height = crate::gfx::screen_height();
+        self.logical_size = crate::gfx::Vec2::new(width, height);
+        self.physical_size = crate::gfx::Vec2::new(width, height);
     }
 
     pub fn width(&self) -> f32 {
@@ -281,19 +279,19 @@ impl MacroquadWindowState {
 
 /// FPS ticker for debug builds
 #[cfg(debug_assertions)]
-pub struct MacroquadFpsTicker {
+pub struct FpsTicker {
     fps: f32,
 }
 
 #[cfg(debug_assertions)]
-impl MacroquadFpsTicker {
+impl FpsTicker {
     pub fn new() -> Self {
         Self { fps: 60.0 }
     }
 
     pub fn tick(&mut self) {
         // get_fps() returns i32, convert to f32
-        self.fps = macroquad::prelude::get_fps() as f32;
+        self.fps = crate::gfx::get_fps() as f32;
     }
 
     pub fn avg(&self) -> f32 {
@@ -301,11 +299,4 @@ impl MacroquadFpsTicker {
     }
 }
 
-/// Wrapper to make MacroquadContext compatible with Scene trait
-pub struct MacroquadContextWrapper<'a>(&'a mut MacroquadContext);
 
-impl<'a> MacroquadContextWrapper<'a> {
-    // This wrapper provides a compatibility layer
-    // For now, scenes will need to be updated to work with MacroquadContext directly
-    // This is a transitional type during the migration
-}

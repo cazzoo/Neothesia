@@ -116,7 +116,7 @@ impl CelebrationGate {
 pub fn draw(toast: &Toast, now: f64) {
     use crate::scene::ply_fonts;
     use crate::virtual_resolution::vw;
-    use macroquad::prelude::*;
+    use crate::gfx::prelude::*;
     use neothesia_core::design::colors;
 
     let age = (now - toast.started).max(0.0);

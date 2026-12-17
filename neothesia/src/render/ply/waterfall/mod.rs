@@ -297,7 +297,7 @@ impl PlyWaterfallRenderer {
             return;
         }
 
-        use macroquad::prelude::*;
+        use crate::gfx::prelude::*;
 
         let layout = match &self.layout {
             Some(l) => l,
@@ -364,7 +364,7 @@ impl PlyWaterfallRenderer {
         }
     }
     pub fn render_ply_fullscreen(&self) {
-        use macroquad::prelude::*;
+        use crate::gfx::prelude::*;
         let sw = vw();
         let sh = vh();
         self.render_ply(0.0, 0.0, sw, sh);
@@ -373,8 +373,8 @@ impl PlyWaterfallRenderer {
 
 struct RenderConfig {
     animation_speed: f32,
-    color_scheme: Vec<ply_engine::color::Color>,
-    background_color: ply_engine::color::Color,
+    color_scheme: Vec<Rgb255>,
+    background_color: Rgb255,
 }
 
 impl RenderConfig {
@@ -382,12 +382,12 @@ impl RenderConfig {
         Self {
             animation_speed: 1.0,
             color_scheme: vec![
-                ply_engine::color::Color::rgb(255.0, 0.0, 0.0),
-                ply_engine::color::Color::rgb(0.0, 0.0, 255.0),
-                ply_engine::color::Color::rgb(0.0, 255.0, 0.0),
-                ply_engine::color::Color::rgb(255.0, 255.0, 0.0),
+                Rgb255::rgb(255.0, 0.0, 0.0),
+                Rgb255::rgb(0.0, 0.0, 255.0),
+                Rgb255::rgb(0.0, 255.0, 0.0),
+                Rgb255::rgb(255.0, 255.0, 0.0),
             ],
-            background_color: ply_engine::color::Color::rgb(0.0, 0.0, 0.0),
+            background_color: Rgb255::rgb(0.0, 0.0, 0.0),
         }
     }
 
@@ -409,12 +409,30 @@ impl RenderConfig {
             animation_speed: config.animation_speed(),
             color_scheme: pressed_colors
                 .iter()
-                .map(|(r, g, b)| ply_engine::color::Color::u_rgba(*r, *g, *b, 255))
+                .map(|(r, g, b)| Rgb255::u_rgba(*r, *g, *b, 255))
                 .collect(),
             background_color: {
                 let bg = config.background_color();
-                ply_engine::color::Color::u_rgba(bg.0, bg.1, bg.2, 255)
+                Rgb255::u_rgba(bg.0, bg.1, bg.2, 255)
             },
         }
+    }
+}
+
+/// A colour with 0–255 channels, as the keyboard themes store them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rgb255 {
+    r: f32,
+    g: f32,
+    b: f32,
+}
+
+impl Rgb255 {
+    const fn rgb(r: f32, g: f32, b: f32) -> Self {
+        Self { r, g, b }
+    }
+
+    const fn u_rgba(r: u8, g: u8, b: u8, _a: u8) -> Self {
+        Self::rgb(r as f32, g as f32, b as f32)
     }
 }

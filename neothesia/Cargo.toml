@@ -24,14 +24,11 @@ ron.workspace = true
 midi-io.workspace = true
 devices.workspace = true
 lumi.workspace = true
-ply-engine.workspace = true
 futures-channel.workspace = true
 futures = "0.3"
-cosmic-text.workspace = true
 
 bytes.workspace = true
 lilt.workspace = true
-winit.workspace = true
 rfd.workspace = true
 
 cpal = { workspace = true, optional = true }
@@ -49,8 +46,8 @@ thiserror.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
-# Macroquad for PLY rendering (renamed from macroquad-ply to avoid duplicate symbols)
-macroquad = { package = "macroquad-ply", version = "0.4" }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wgpu", "x11", "wayland"] }
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
 
 [[bin]]
 name = "neothesia"

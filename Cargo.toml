@@ -23,7 +23,6 @@ midi-io = { path = "./midi-io" }
 devices = { path = "./devices" }
 lumi = { path = "./lumi" }
 piano-layout = { path = "./piano-layout" }
-ply-engine = "1.0.3"
 
 anyhow = "1"
 thiserror = "2.0"
