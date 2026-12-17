@@ -841,24 +841,30 @@ impl PlyPlayingScene {
         let sw = vw();
         let center_x = sw / 2.0;
 
-        let title_y = 16.0;
-        crate::scene::ply_fonts::draw_headline(
-            &self.song.file.name,
-            center_x - 150.0,
+        // Song title, then what is being played: the lesson rung in a lesson,
+        // otherwise the mode. Both centred above the control bar.
+        let title_y = 20.0;
+        crate::scene::ply_fonts::draw_headline_centered(
+            crate::scoring::run_summary::song_title(&self.song.file.name),
+            center_x,
             title_y,
             18.0,
             Self::COLOR_ON_SURFACE,
         );
 
-        crate::scene::ply_fonts::draw_body(
-            "MIDI Performance",
-            center_x - 100.0,
-            title_y + 22.0,
-            10.0,
+        let subtitle = self
+            .lesson
+            .as_ref()
+            .map_or("MIDI Performance", |l| l.play.label.as_str());
+        crate::scene::ply_fonts::draw_body_centered(
+            subtitle,
+            center_x,
+            title_y + 16.0,
+            11.0,
             Self::COLOR_ON_SURFACE_VARIANT,
         );
 
-        let bar_y = title_y + 40.0;
+        let bar_y = title_y + 36.0;
         let bar_w = 420.0;
         let bar_h = 44.0;
         let bar_x = center_x - bar_w / 2.0;
@@ -2075,15 +2081,6 @@ impl PlyScene for PlyPlayingScene {
         self.render_song_info(mx, my, mouse_down);
         self.render_vertical_timeline(mx, my, mouse_down);
         self.render_close_button(mx, my, mouse_down);
-        if let Some(lesson) = &self.lesson {
-            crate::scene::ply_fonts::draw_body_centered(
-                &lesson.play.label,
-                vw() / 2.0,
-                24.0,
-                18.0,
-                Color::from_rgba(248, 245, 253, 255),
-            );
-        }
     }
 }
 
