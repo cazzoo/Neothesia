@@ -74,14 +74,6 @@ covered: Library (and scrolling), song page, playing, score, Courses, a course,
 lesson details, a lesson rung, Today's practice, Free Play, Profile and Settings.
 Layout matches, and the former boxes now show their symbols.
 
-### Known issues carried over (not caused by the move)
-
-- When the Library is scrolled, the song cards draw over the "Current progress"
-  and "Quick start" panels. The macroquad build does the same.
-- In a lesson rung, the rung title overlaps the song title in the top bar.
-
-Both are easy to fix now: egui supports clipping to a rectangle.
-
 ### Testing note
 
 Under Xvfb without a window manager, the window does not get keyboard focus on
