@@ -7,6 +7,7 @@ pub mod live_score;
 pub mod streak;
 pub mod timing;
 pub mod stars;
+pub mod run_summary;
 
 pub use live_score::LiveScoreTracker;
 pub use streak::{StreakTracker, StreakMilestone};

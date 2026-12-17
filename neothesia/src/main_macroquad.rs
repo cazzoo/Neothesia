@@ -377,12 +377,17 @@ impl MacroquadNeothesia {
                         None
                     }
                 };
+                // Read the best earlier score before this run is saved.
+                let previous_best = id
+                    .and_then(|id| crate::song_library::SongRepository::get_best_score(repo, id).ok().flatten())
+                    .map(|best| best.score);
                 if let Some((id, Err(e))) =
                     id.map(|id| (id, crate::song_library::results::record_result(repo, id, &score_data)))
                 {
                     log::warn!("Failed to save score for song {id}: {e}");
                 }
                 let mut scene = PlyScoreScene::new(song, score_data);
+                scene.set_previous_best(previous_best);
                 scene.set_progress(
                     std::mem::take(&mut self.context.run_rewards),
                     self.context.progress.as_ref().map(|e| e.snapshot()),

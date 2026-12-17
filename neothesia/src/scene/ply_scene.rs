@@ -670,11 +670,12 @@ impl PlyPlayingScene {
         NeothesiaEvent::Back
     }
 
-    fn save_run(&mut self, ctx: &mut MacroquadContext) {
+    /// Returns the recorded run (`None` when the song has no file to record it under).
+    fn save_run(&mut self, ctx: &mut MacroquadContext) -> Option<crate::coach::recorder::RunRecord> {
         let key = match (&self.lesson, &self.song.path) {
             (Some(l), _) => l.play.song_key.clone(),
             (None, Some(path)) => path.to_string_lossy().into_owned(),
-            (None, None) => return,
+            (None, None) => return None,
         };
         let map = match &self.lesson {
             Some(l) => Some((l.play.rh_track, l.play.lh_track)),
@@ -701,6 +702,27 @@ impl PlyPlayingScene {
         if let Some(ev) = crate::progress::events::report_if_played(ev) {
             ctx.progress_event(ev);
         }
+        Some(run)
+    }
+
+    /// "Practice · Medium · Both hands · 100 % speed"
+    fn settings_label(&self, session: &crate::common::SessionConfig) -> String {
+        use crate::common::{DifficultyLevel, HandSelection};
+        let difficulty = match session.difficulty {
+            DifficultyLevel::Easy => "Easy",
+            DifficultyLevel::Medium => "Medium",
+            DifficultyLevel::Hard => "Hard",
+        };
+        let hands = match session.hand_selection {
+            HandSelection::Left => "Left hand",
+            HandSelection::Right => "Right hand",
+            HandSelection::Both => "Both hands",
+        };
+        format!(
+            "{} \u{00b7} {difficulty} \u{00b7} {hands} \u{00b7} {:.0} % speed",
+            session.mode.label(),
+            self.speed_multiplier * 100.0
+        )
     }
 
     fn create_score_data(&self) -> crate::scoring_data::ScoreData {
@@ -720,6 +742,7 @@ impl PlyPlayingScene {
             perfect_count: result.perfect_count,
             good_count: result.good_count,
             okay_count: result.okay_count,
+            summary: Default::default(),
         }
     }
 
@@ -1899,7 +1922,7 @@ impl PlyPlayingScene {
         self.feed_lumi(ctx);
 
         if !self.paused && !self.looper_active && self.playback_time >= self.song_length {
-            self.save_run(ctx);
+            let run = self.save_run(ctx);
             if let Some(lesson) = &self.lesson {
                 let all: Vec<midi_file::MidiNote> = self
                     .song
@@ -1917,9 +1940,18 @@ impl PlyPlayingScene {
                 let accuracy = crate::scene::courses::rung_accuracy(&expected, &lesson.hits, lesson.play.speed);
                 return Some(NeothesiaEvent::LessonRungDone { accuracy });
             }
+            let mut score_data = self.create_score_data();
+            if let Some(run) = &run {
+                score_data.summary = crate::scoring::run_summary::RunSummary::from_run(
+                    run,
+                    self.song_length,
+                    self.activity.active_secs(),
+                    self.settings_label(&ctx.session),
+                );
+            }
             return Some(NeothesiaEvent::ShowScore {
                 song: self.song.clone(),
-                score_data: self.create_score_data(),
+                score_data,
             });
         }
 
@@ -2558,6 +2590,8 @@ pub struct PlyScoreScene {
     /// Level, XP into the level, level cost.
     level_bar: Option<(u32, u32, u32)>,
     header: Header,
+    /// Comparison with the best earlier score of this song.
+    vs_best: crate::scoring::run_summary::VsBest,
 }
 
 impl PlyScoreScene {
@@ -2572,7 +2606,13 @@ impl PlyScoreScene {
             progress_notes: Vec::new(),
             level_bar: None,
             header: Header::with_back(NavItem::Library),
+            vs_best: crate::scoring::run_summary::VsBest::FirstRun,
         }
+    }
+
+    /// The best earlier score of this song (`None`: first run).
+    pub fn set_previous_best(&mut self, best: Option<u64>) {
+        self.vs_best = crate::scoring::run_summary::VsBest::new(self.score_data.score, best);
     }
 
     /// Top of the score content, below the shared header.
@@ -2666,6 +2706,7 @@ impl PlyScoreScene {
             progress_notes: Vec::new(),
             level_bar: None,
             header: Header::with_back(NavItem::Library),
+            vs_best: crate::scoring::run_summary::VsBest::FirstRun,
             score_data: crate::scoring_data::ScoreData {
                 total_notes: result.total_notes as usize,
                 correct_notes: (result.total_notes - result.miss_count) as usize,
@@ -2681,6 +2722,7 @@ impl PlyScoreScene {
                 perfect_count: result.perfect_count,
                 good_count: result.good_count,
                 okay_count: result.okay_count,
+                summary: Default::default(),
             },
         }
     }
@@ -2871,21 +2913,12 @@ impl PlyScene for PlyScoreScene {
             primary,
         );
 
-        // Song title (Space Grotesk - headline)
-        let title = &self.song.file.name;
-        let title_size = 48.0;
-        self.draw_headline(
-            title,
-            content_x + content_w / 2.0 - (title.len() as f32 * 12.0),
-            header_y + 50.0,
-            title_size,
-            on_surface,
-        );
-
-        // Artist placeholder (Space Grotesk - headline)
-        self.draw_body(
-            "Frédéric Chopin",
-            content_x + content_w / 2.0 - 70.0,
+        // Song title and the session it was played with
+        let title = crate::scoring::run_summary::song_title(&self.song.file.name);
+        crate::scene::ply_fonts::draw_headline_centered(title, content_x + content_w / 2.0, header_y + 50.0, 48.0, on_surface);
+        crate::scene::ply_fonts::draw_body_centered(
+            &self.score_data.summary.settings,
+            content_x + content_w / 2.0,
             header_y + 90.0,
             18.0,
             on_surface_var,
@@ -2904,9 +2937,9 @@ impl PlyScene for PlyScoreScene {
 
         // Grade display (A+) - Space Grotesk headline
         let grade_color = self.grade_color();
-        self.draw_headline(
-            "A+",
-            left_x + left_col_w / 2.0 - 35.0,
+        crate::scene::ply_fonts::draw_headline_centered(
+            self.grade(),
+            left_x + left_col_w / 2.0,
             main_y + 60.0,
             64.0,
             grade_color,
@@ -2931,31 +2964,33 @@ impl PlyScene for PlyScoreScene {
         );
 
         // NEW PERSONAL BEST badge
-        let badge_w = 160.0;
-        let badge_x = left_x + left_col_w / 2.0 - badge_w / 2.0;
-        let badge_y = main_y + 155.0;
-        draw_rectangle(
-            badge_x,
-            badge_y,
-            badge_w,
-            24.0,
-            Color::from_rgba(219, 144, 255, 40),
-        );
-        draw_rectangle_lines(
-            badge_x,
-            badge_y,
-            badge_w,
-            24.0,
-            1.0,
-            Color::from_rgba(219, 144, 255, 80),
-        );
-        self.draw_body(
-            "NEW PERSONAL BEST!",
-            badge_x + 12.0,
-            badge_y + 16.0,
-            10.0,
-            primary,
-        );
+        if self.vs_best.is_new_best(self.score_data.score) {
+            let badge_w = 160.0;
+            let badge_x = left_x + left_col_w / 2.0 - badge_w / 2.0;
+            let badge_y = main_y + 155.0;
+            draw_rectangle(
+                badge_x,
+                badge_y,
+                badge_w,
+                24.0,
+                Color::from_rgba(219, 144, 255, 40),
+            );
+            draw_rectangle_lines(
+                badge_x,
+                badge_y,
+                badge_w,
+                24.0,
+                1.0,
+                Color::from_rgba(219, 144, 255, 80),
+            );
+            self.draw_body(
+                "NEW PERSONAL BEST!",
+                badge_x + 12.0,
+                badge_y + 16.0,
+                10.0,
+                primary,
+            );
+        }
 
         // VS Personal Best Card
         let vs_card_y = main_y + card_h + card_gap;
@@ -2969,13 +3004,11 @@ impl PlyScene for PlyScoreScene {
             10.0,
             on_surface_var,
         );
-        self.draw_headline(
-            "+15,000 pts",
-            left_x + 20.0,
-            vs_card_y + 55.0,
-            20.0,
-            secondary,
-        );
+        let vs_color = match self.vs_best {
+            crate::scoring::run_summary::VsBest::Delta(d) if d < 0 => error,
+            _ => secondary,
+        };
+        self.draw_headline(&self.vs_best.text(), left_x + 20.0, vs_card_y + 55.0, 20.0, vs_color);
 
         // XP earned this run
         if !self.xp_lines.is_empty() || !self.progress_notes.is_empty() {
@@ -3177,26 +3210,13 @@ impl PlyScene for PlyScoreScene {
             stats_h,
             &surface_high,
         );
-        self.draw_body(
-            "MAX COMBO",
-            center_x + stats_half_w + card_gap + stats_half_w / 2.0 - 40.0,
-            stats_y + 25.0,
-            10.0,
-            on_surface_var,
-        );
-        let combo_text = if self.score_data.max_streak >= 100 {
-            "UNSTOPPABLE"
-        } else if self.score_data.max_streak >= 50 {
-            "ON FIRE"
-        } else {
-            "COMBO"
-        };
-        self.draw_headline(
-            combo_text,
-            center_x + stats_half_w + card_gap + stats_half_w / 2.0
-                - (combo_text.len() as f32 * 4.0),
+        let acc_cx = center_x + stats_half_w + card_gap + stats_half_w / 2.0;
+        crate::scene::ply_fonts::draw_body_centered("ACCURACY", acc_cx, stats_y + 25.0, 10.0, on_surface_var);
+        crate::scene::ply_fonts::draw_headline_centered(
+            &format!("{:.0} %", self.score_data.accuracy),
+            acc_cx,
             stats_y + 60.0,
-            16.0,
+            24.0,
             tertiary,
         );
 
@@ -3219,17 +3239,19 @@ impl PlyScene for PlyScoreScene {
         // Draw bar chart for timeline
         let chart_start_y = main_y + 50.0;
         let chart_h = 120.0;
-        let bar_count = 12;
+        let timeline = &self.score_data.summary.timeline;
+        let bar_count = timeline.len().max(1);
         let chart_bar_w = (right_col_w - 40.0) / bar_count as f32 - 2.0;
 
-        for i in 0..bar_count {
+        // Hit fraction per slice of the song; weak slices in red, slices without notes faint.
+        for (i, slice) in timeline.iter().enumerate() {
             let bar_x = right_x + 20.0 + i as f32 * (chart_bar_w + 2.0);
-            let bar_ratio = 0.5 + (i as f32 * 0.05).min(0.5);
-            let h = chart_h * bar_ratio;
-            let bar_color = if i == 5 {
-                error
-            } else {
-                Color::from_rgba(219, 144, 255, 100)
+            let (h, bar_color) = match slice {
+                Some(acc) => (
+                    (chart_h * acc).max(2.0),
+                    if *acc < 0.6 { error } else { Color::from_rgba(219, 144, 255, 160) },
+                ),
+                None => (2.0, Color::from_rgba(172, 170, 177, 60)),
             };
             draw_rectangle(
                 bar_x,
@@ -3248,7 +3270,7 @@ impl PlyScene for PlyScoreScene {
             on_surface_var,
         );
         self.draw_body(
-            "04:32",
+            &crate::scoring::run_summary::mmss(self.score_data.summary.song_secs),
             right_x + right_col_w - 50.0,
             chart_start_y + chart_h + 15.0,
             8.0,
@@ -3344,7 +3366,13 @@ impl PlyScene for PlyScoreScene {
             8.0,
             on_surface_var,
         );
-        self.draw_headline("04:32", content_x + 10.0, footer_y + 20.0, 16.0, on_surface);
+        self.draw_headline(
+            &crate::scoring::run_summary::mmss(self.score_data.summary.played_secs),
+            content_x + 10.0,
+            footer_y + 20.0,
+            16.0,
+            on_surface,
+        );
 
         // Average Offset
         self.draw_body(
@@ -3355,7 +3383,7 @@ impl PlyScene for PlyScoreScene {
             on_surface_var,
         );
         self.draw_headline(
-            "+12ms",
+            &crate::scoring::run_summary::offset_text(self.score_data.summary.avg_offset_ms),
             content_x + stat_w + 10.0,
             footer_y + 20.0,
             16.0,
@@ -3364,14 +3392,14 @@ impl PlyScene for PlyScoreScene {
 
         // Difficulty
         self.draw_body(
-            "DIFFICULTY",
+            "STARS",
             content_x + stat_w * 2.0 + 10.0,
             footer_y,
             8.0,
             on_surface_var,
         );
         self.draw_headline(
-            "MAESTRO",
+            &crate::scene::courses::ui::stars_text(self.score_data.stars.min(3) as u8),
             content_x + stat_w * 2.0 + 10.0,
             footer_y + 20.0,
             16.0,
