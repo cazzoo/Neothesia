@@ -15,28 +15,35 @@ use macroquad::prelude::*;
 use std::time::Duration;
 
 pub struct PlySongLibraryScene {
-    song: Option<Song>,
     page: self::list_page::SongLibraryPage,
     pending_event: Option<NeothesiaEvent>,
+    /// The song list was read from the database (it may be empty).
+    loaded: bool,
 }
 
 impl PlySongLibraryScene {
-    pub fn new(song: Option<Song>) -> Self {
+    pub fn new() -> Self {
         Self {
-            song,
             page: self::list_page::SongLibraryPage::new(),
             pending_event: None,
+            loaded: false,
         }
     }
 
     pub fn load_songs(&mut self, ctx: &mut MacroquadContext) {
         use crate::song_library::{FilterState, SortPreference};
-        if let Ok(entries) = ctx
+        // Once per scene (and again after a library scan), even when the library is empty:
+        // an empty library used to be re-queried, and logged, on every frame.
+        self.loaded = true;
+        match ctx
             .song_library_db
             .list_songs(&SortPreference::default(), &FilterState::default())
         {
-            self.page.load_songs(entries);
-            log::info!("🎯 PLY NEW SONG LIBRARY: Loaded songs");
+            Ok(entries) => {
+                log::debug!("Song library: {} songs", entries.len());
+                self.page.load_songs(entries);
+            }
+            Err(e) => log::warn!("Could not read the song library: {e}"),
         }
     }
 }
@@ -49,7 +56,7 @@ impl PlyScene for PlySongLibraryScene {
     fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
         use macroquad::prelude::*;
 
-        if self.page.songs.is_empty() {
+        if !self.loaded {
             self.load_songs(ctx);
         }
 

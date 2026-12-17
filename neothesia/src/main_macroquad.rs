@@ -60,21 +60,30 @@ fn destination(event: &NeothesiaEvent) -> Option<Option<RouteKey>> {
 
 impl MacroquadNeothesia {
     fn new() -> Self {
-        let mut context = MacroquadContext::new();
-        let song = Song::from_env_macroquad(&context);
-        
-        let mut scene = PlySongLibraryScene::new(song);
-        scene.load_songs(&mut context);
-        let current_scene = Box::new(scene) as Box<dyn PlyScene>;
-
-        Self {
+        let context = MacroquadContext::new();
+        // A song file given on the command line opens its page (Back leads to the Library);
+        // otherwise the app starts on the Library.
+        let song = if std::env::args().len() > 1 {
+            Song::from_env_macroquad(&context)
+        } else {
+            None
+        };
+        let mut app = Self {
             context,
-            current_scene,
+            current_scene: Box::new(PlySongLibraryScene::new()),
             event_queue: Vec::new(),
             history: History::default(),
             mic_guard: Default::default(),
             song_playing: false,
+        };
+        match song {
+            Some(song) => {
+                app.history.leave(Some(Route::Library), None);
+                app.open(Route::Song(Box::new(song)));
+            }
+            None => app.open(Route::Library),
         }
+        app
     }
 
     fn update(&mut self, delta: Duration) {
@@ -233,7 +242,7 @@ impl MacroquadNeothesia {
         let ctx = &mut self.context;
         self.current_scene = match route {
             Route::Library => {
-                let mut scene = PlySongLibraryScene::new(None);
+                let mut scene = PlySongLibraryScene::new();
                 scene.load_songs(ctx);
                 Box::new(scene)
             }
@@ -404,8 +413,9 @@ impl MacroquadNeothesia {
 
 #[macroquad::main(create_conf)]
 pub async fn main() {
+    // Warnings and errors only by default; RUST_LOG (e.g. RUST_LOG=info) still overrides.
     env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info"),
+        env_logger::Env::default().default_filter_or("warn"),
     )
     .init();
 
@@ -422,22 +432,10 @@ pub async fn main() {
     let mut stats = crate::frame_stats::FrameStats::default();
     let log_every = crate::frame_stats::log_interval_from_env();
     let mut last_log = get_time();
-    let mut frame_count: u32 = 0;
 
     loop {
         let delta = last_frame_time.elapsed();
         last_frame_time = std::time::Instant::now();
-
-        // Log window and input state periodically
-        frame_count += 1;
-        if frame_count % 60 == 0 {
-            let (mouse_x, mouse_y) = mouse_position();
-            log::info!(
-                "[MAIN] Frame {}: Screen={:.0}x{:.0}, Mouse=({:.1},{:.1}), Left: pressed={} down={}",
-                frame_count, screen_width(), screen_height(), mouse_x, mouse_y,
-                is_mouse_button_pressed(MouseButton::Left), is_mouse_button_down(MouseButton::Left)
-            );
-        }
 
         // A window close is held back by `prevent_quit` so the LUMI can be released first.
         if is_quit_requested() {

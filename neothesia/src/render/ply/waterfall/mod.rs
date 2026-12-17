@@ -152,7 +152,7 @@ impl PlyWaterfallRenderer {
         config: &neothesia_core::config::Config,
         layout: &KeyboardLayout,
     ) {
-        log::info!(
+        log::debug!(
             "[WATERFALL INIT] Initializing with {} tracks, range={:?}",
             tracks.len(),
             layout.range
@@ -160,14 +160,14 @@ impl PlyWaterfallRenderer {
 
         self.notes = NoteList::new(tracks, hidden_tracks, track_channel_configs);
 
-        log::info!(
+        log::debug!(
             "[WATERFALL INIT] Loaded {} notes after filtering",
             self.notes.len()
         );
 
         // Log first few notes for debugging
         for (i, note) in self.notes.inner().iter().take(5).enumerate() {
-            log::info!(
+            log::debug!(
                 "[WATERFALL INIT] Note {}: midi={}, start={:?}, duration={:?}, channel={}, track={}",
                 i, note.note, note.start, note.duration, note.channel, note.track_id
             );
@@ -177,7 +177,7 @@ impl PlyWaterfallRenderer {
         self.layout = Some(layout.clone());
         self.initialized = true;
 
-        log::info!(
+        log::debug!(
             "[WATERFALL INIT] Initialized with animation_speed={}",
             self.config.animation_speed
         );

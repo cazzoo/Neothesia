@@ -64,7 +64,7 @@ impl CoursesScene {
             progress,
             view: View::Courses,
             scroll: 0.0,
-            mic_only: false,
+            mic_only: is_mic_only(&ctx.midi_input.devices()),
             pending: None,
             header: Header::for_page(NavItem::Courses),
         }
@@ -97,8 +97,7 @@ impl PlyScene for CoursesScene {
         Some(crate::nav::Route::Courses { course })
     }
 
-    fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
-        self.mic_only = is_mic_only(&ctx.midi_input.devices());
+    fn update(&mut self, _ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
         let (_, wheel) = mouse_wheel();
         self.scroll = (self.scroll - wheel * 20.0).max(0.0);
 

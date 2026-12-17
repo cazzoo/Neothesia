@@ -32,6 +32,8 @@ pub struct LessonScene {
     mic_only: bool,
     pending: Option<NeothesiaEvent>,
     header: Header,
+    /// Where "Next lesson" leads, read once for the result card (it queries the database).
+    next: Option<Option<(String, String)>>,
 }
 
 /// Leaving a lesson returns to the page it was started from (course, Today's practice, or
@@ -110,6 +112,7 @@ impl LessonScene {
             mic_only: is_mic_only(&ctx.midi_input.devices()),
             pending: None,
             header: header_for(ctx),
+            next: None,
         })
     }
 
@@ -151,6 +154,7 @@ impl LessonScene {
             mic_only: is_mic_only(&ctx.midi_input.devices()),
             pending: None,
             header: header_for(ctx),
+            next: None,
         })
     }
 
@@ -207,7 +211,7 @@ impl LessonScene {
                 Phase::Offers(offers, "Want to change something?".to_string())
             }
         };
-        Some(Self { phase, mic_only, pending: None, header: header_for(ctx) })
+        Some(Self { phase, mic_only, pending: None, header: header_for(ctx), next: None })
     }
 
     /// Save stars, accuracy and the review step; returns the result phase.
@@ -464,7 +468,7 @@ impl LessonScene {
                     format!("{}   {:.0} %", ui::stars_text(*stars), accuracy * 100.0)
                 };
                 ui::body(&score, left, 160.0 + T, 40.0);
-                let next = Self::next_target(ctx);
+                let next = self.next.get_or_insert_with(|| Self::next_target(ctx)).clone();
                 let mut y = 240.0 + T;
                 if next.is_some() && ui::button("Next lesson", left, y, 220.0, 56.0, true, input) {
                     self.pending = Some(Self::go_next(ctx));
