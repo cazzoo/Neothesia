@@ -17,6 +17,7 @@ mod lumi_probe;
 mod lumi_driver;
 
 mod frame_stats;
+mod nav;
 mod virtual_resolution;
 mod render;
 mod scoring;

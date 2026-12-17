@@ -1,13 +1,12 @@
 pub mod coach_panel;
 pub mod courses;
-pub mod focus;
 pub mod library;
 pub mod mic_calibration_scene;
 pub mod ply_fonts;
 pub mod ply_scene;
 pub mod ply_settings;
 pub mod profile_scene;
-pub use ply_scene::{PlyScene, PlyMenuScene, PlyPlayingScene, PlyFreeplayScene, PlyScoreScene};
+pub use ply_scene::{PlyScene, PlyPlayingScene, PlyFreeplayScene, PlyScoreScene};
 pub use library::{PlySongLibraryScene, PlySongSelectedScene};
 pub use ply_settings::PlySettingsScene;
 pub use mic_calibration_scene::MicCalibrationScene;

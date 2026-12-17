@@ -187,6 +187,17 @@ pub(crate) mod ui {
     use macroquad::prelude::*;
     use neothesia_core::design::colors;
 
+    /// Height of the shared header; page content starts below it.
+    pub const HEADER_H: f32 = 64.0;
+    /// Added to the content's y positions so it sits below the header.
+    pub const BELOW_HEADER: f32 = 48.0;
+
+    /// Mouse position and a click that is not on the header.
+    pub fn content_input() -> (f32, f32, bool) {
+        let (mx, my) = crate::virtual_resolution::vmouse();
+        (mx, my, is_mouse_button_pressed(MouseButton::Left) && my > HEADER_H)
+    }
+
     pub fn rgb(c: (u8, u8, u8)) -> Color {
         let (r, g, b) = colors::to_normalized(c);
         Color::new(r, g, b, 1.0)

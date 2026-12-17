@@ -12,6 +12,7 @@ use crate::mic_calibration::{Calibration, CalibrationResult, Phase, CLICK_COUNT,
 use crate::mic_filter::now_secs;
 use crate::virtual_resolution::{vh, vmouse, vw};
 use crate::NeothesiaEvent;
+use crate::ui::components::{Header, NavItem};
 use devices::mic::MicStatus;
 
 const CLICK_LENGTH_SECS: f64 = 0.15;
@@ -22,6 +23,7 @@ pub struct MicCalibrationScene {
     onsets: Vec<f64>,
     click_off_at: Option<f64>,
     pending_event: Option<NeothesiaEvent>,
+    header: Header,
     mouse_was_down: bool,
 }
 
@@ -33,6 +35,7 @@ impl MicCalibrationScene {
             onsets: Vec::new(),
             click_off_at: None,
             pending_event: None,
+            header: Header::for_page(NavItem::Settings),
             mouse_was_down: true,
         }
     }
@@ -54,7 +57,7 @@ impl MicCalibrationScene {
             .get(&devices::DeviceId(devices::MIC_ID.into()))
             .is_some_and(|s| s.enabled);
         ctx.midi_input.set_microphone(enabled, settings, &mut ctx.config);
-        self.pending_event = Some(NeothesiaEvent::ShowSettings);
+        self.pending_event = Some(NeothesiaEvent::Back);
     }
 
     fn instruction(&self) -> (String, Option<&'static str>) {
@@ -115,7 +118,7 @@ impl PlyScene for MicCalibrationScene {
             );
         }
         if is_key_pressed(KeyCode::Escape) {
-            self.pending_event = Some(NeothesiaEvent::ShowSettings);
+            self.pending_event = Some(NeothesiaEvent::Back);
         }
         self.pending_event.take()
     }
@@ -139,7 +142,7 @@ impl PlyScene for MicCalibrationScene {
         let clicked = down && !self.mouse_was_down;
         self.mouse_was_down = down;
 
-        draw_text("Calibrate microphone", 60.0, 90.0, 40.0, WHITE);
+        draw_text("Calibrate microphone", 60.0, 140.0, 40.0, WHITE);
         let (text, _) = self.instruction();
         draw_text(&text, 60.0, vh() * 0.4, 48.0, WHITE);
 
@@ -168,7 +171,13 @@ impl PlyScene for MicCalibrationScene {
             _ => {}
         }
         if Self::button("Back", 60.0, vh() - 80.0, 160.0, mx, my, clicked) {
-            self.pending_event = Some(NeothesiaEvent::ShowSettings);
+            self.pending_event = Some(NeothesiaEvent::Back);
+        }
+        // The Settings tab returns to Settings like Back; other tabs leave calibration.
+        match self.header.render(mx, my, clicked) {
+            Some(NavItem::Back | NavItem::Settings) => self.pending_event = Some(NeothesiaEvent::Back),
+            Some(nav) => self.pending_event = Some(nav.event(None)),
+            None => {}
         }
     }
 }

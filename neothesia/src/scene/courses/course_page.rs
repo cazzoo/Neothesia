@@ -6,7 +6,9 @@ use crate::course::{
     Course, Hands, LessonProgress, PracticePart, is_unlocked, todays_practice,
 };
 use crate::scene::ply_scene::PlyScene;
+use crate::ui::components::{Header, NavItem};
 use crate::virtual_resolution::{vh, vmouse, vw};
+use ui::BELOW_HEADER as T;
 use crate::NeothesiaEvent;
 use macroquad::prelude::*;
 use neothesia_core::design::colors;
@@ -47,6 +49,7 @@ pub struct CoursesScene {
     scroll: f32,
     mic_only: bool,
     pending: Option<NeothesiaEvent>,
+    header: Header,
 }
 
 impl CoursesScene {
@@ -63,32 +66,51 @@ impl CoursesScene {
             scroll: 0.0,
             mic_only: false,
             pending: None,
+            header: Header::for_page(NavItem::Courses),
         }
+    }
+
+    /// Show one course's lesson path (when it exists).
+    pub fn open_course(&mut self, id: &str) {
+        if let Some(i) = self.courses.iter().position(|c| c.id == id) {
+            self.view = View::Units(i);
+        }
+    }
+
+    /// Back: one level up inside Courses, else to the previous page.
+    fn back(&mut self) {
+        match self.view {
+            View::Courses => self.pending = Some(NeothesiaEvent::Back),
+            View::Units(_) => self.view = View::Courses,
+            View::Lesson(c, _) => self.view = View::Units(c),
+        }
+        self.scroll = 0.0;
     }
 }
 
 impl PlyScene for CoursesScene {
+    fn route(&self) -> Option<crate::nav::Route> {
+        let course = match &self.view {
+            View::Courses => None,
+            View::Units(c) | View::Lesson(c, _) => self.courses.get(*c).map(|c| c.id.clone()),
+        };
+        Some(crate::nav::Route::Courses { course })
+    }
+
     fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
         self.mic_only = is_mic_only(&ctx.midi_input.devices());
         let (_, wheel) = mouse_wheel();
         self.scroll = (self.scroll - wheel * 20.0).max(0.0);
 
         if is_key_pressed(KeyCode::Escape) {
-            match self.view {
-                View::Courses => return Some(NeothesiaEvent::MainMenu(None)),
-                View::Units(_) => self.view = View::Courses,
-                View::Lesson(c, _) => self.view = View::Units(c),
-            }
-            self.scroll = 0.0;
+            self.back();
         }
         self.pending.take()
     }
 
     fn render(&mut self, _ctx: &mut MacroquadContext) {
         clear_background(ui::rgb(colors::BACKGROUND));
-        let (mx, my) = vmouse();
-        let pressed = is_mouse_button_pressed(MouseButton::Left);
-        let input = (mx, my, pressed);
+        let input = ui::content_input();
         let left = 80.0;
 
         match &self.view {
@@ -96,22 +118,31 @@ impl PlyScene for CoursesScene {
             View::Units(c) => self.render_units(*c, left, input),
             View::Lesson(c, id) => self.render_lesson(*c, id.clone(), left, input),
         }
+
+        // Drawn last: scrolled content passes under it.
+        let (mx, my) = vmouse();
+        match self.header.render(mx, my, is_mouse_button_pressed(MouseButton::Left)) {
+            Some(NavItem::Back) => self.back(),
+            Some(NavItem::Courses) => {
+                self.view = View::Courses;
+                self.scroll = 0.0;
+            }
+            Some(nav) => self.pending = Some(nav.event(None)),
+            None => {}
+        }
     }
 }
 
 impl CoursesScene {
     fn render_courses(&mut self, left: f32, input: (f32, f32, bool)) {
-        ui::title("Courses", left, 80.0);
-        if ui::button("Back", vw() - 200.0, 40.0, 120.0, 40.0, false, input) {
-            self.pending = Some(NeothesiaEvent::MainMenu(None));
-        }
+        ui::title("Courses", left, 80.0 + T - self.scroll);
         if self.courses.is_empty() {
-            ui::body("No courses found.", left, 150.0, 18.0);
+            ui::body("No courses found.", left, 150.0 + T, 18.0);
             return;
         }
         let mut open = None;
         for (i, course) in self.courses.iter().enumerate() {
-            let y = 120.0 + i as f32 * 110.0 - self.scroll;
+            let y = 120.0 + T + i as f32 * 110.0 - self.scroll;
             let total = course.lessons().count();
             let done = self.progress[i].iter().filter(|p| p.best_stars >= 1).count();
             draw_rectangle(left, y, vw() - 2.0 * left, 92.0, ui::rgb(colors::SURFACE_CONTAINER));
@@ -136,8 +167,8 @@ impl CoursesScene {
     fn render_units(&mut self, ci: usize, left: f32, input: (f32, f32, bool)) {
         let course = &self.courses[ci];
         let progress = &self.progress[ci];
-        ui::title(&course.title, left, 80.0);
-        if ui::button("Back", vw() - 200.0, 40.0, 120.0, 40.0, false, input) {
+        ui::title(&course.title, left, 80.0 + T - self.scroll);
+        if ui::button("All courses", vw() - 240.0, 40.0 + T - self.scroll, 160.0, 40.0, false, input) {
             self.view = View::Courses;
             self.scroll = 0.0;
             return;
@@ -145,7 +176,7 @@ impl CoursesScene {
         let tile_w = 120.0;
         let tile_h = 76.0;
         let mut open = None;
-        let mut y = 130.0 - self.scroll;
+        let mut y = 130.0 + T - self.scroll;
         for unit in &course.units {
             ui::body(&unit.title, left, y + 14.0, 20.0);
             y += 30.0;
@@ -216,8 +247,8 @@ impl CoursesScene {
             .map(|p| p.best_accuracy)
             .unwrap_or(0.0);
 
-        ui::title(&lesson.title, left, 100.0);
-        ui::body(&lesson.instruction, left, 150.0, 22.0);
+        ui::title(&lesson.title, left, 100.0 + T);
+        ui::body(&lesson.instruction, left, 150.0 + T, 22.0);
         let hands = match lesson.hands {
             Hands::Right => hand_name(Hands::Right),
             Hands::Left => hand_name(Hands::Left),
@@ -230,25 +261,25 @@ impl CoursesScene {
                 lesson.goal * 100.0
             ),
             left,
-            200.0,
+            200.0 + T,
             18.0,
         );
         ui::body(
             &format!("Best: {} {:.0} %", ui::stars_text(stars), best * 100.0),
             left,
-            236.0,
+            236.0 + T,
             18.0,
         );
         if let Some(w) = chord_warning(lesson, self.mic_only) {
-            crate::scene::ply_fonts::draw_body(w, left, 280.0, 18.0, ui::rgb(colors::ERROR));
+            crate::scene::ply_fonts::draw_body(w, left, 280.0 + T, 18.0, ui::rgb(colors::ERROR));
         }
-        if ui::button("Start", left, 330.0, 200.0, 56.0, true, input) {
+        if ui::button("Start", left, 330.0 + T, 200.0, 56.0, true, input) {
             self.pending = Some(NeothesiaEvent::StartLesson {
                 course_id: course.id.clone(),
                 lesson_id: lesson.id.clone(),
             });
         }
-        if ui::button("Back", left + 220.0, 330.0, 140.0, 56.0, false, input) {
+        if ui::button("Back", left + 220.0, 330.0 + T, 140.0, 56.0, false, input) {
             self.view = View::Units(ci);
         }
     }
@@ -268,6 +299,7 @@ struct PracticeItem {
 pub struct PracticeScene {
     items: Vec<PracticeItem>,
     pending: Option<NeothesiaEvent>,
+    header: Header,
 }
 
 impl PracticeScene {
@@ -287,7 +319,7 @@ impl PracticeScene {
                 Some(PracticeItem { part, title: lesson.title.clone(), course_id, lesson_id })
             })
             .collect();
-        Self { items, pending: None }
+        Self { items, pending: None, header: Header::for_page(NavItem::Practice) }
     }
 }
 
@@ -300,24 +332,27 @@ fn part_label(part: PracticePart) -> &'static str {
 }
 
 impl PlyScene for PracticeScene {
+    fn route(&self) -> Option<crate::nav::Route> {
+        Some(crate::nav::Route::Practice)
+    }
+
     fn update(&mut self, _ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
         if is_key_pressed(KeyCode::Escape) {
-            return Some(NeothesiaEvent::MainMenu(None));
+            return Some(NeothesiaEvent::Back);
         }
         self.pending.take()
     }
 
     fn render(&mut self, ctx: &mut MacroquadContext) {
         clear_background(ui::rgb(colors::BACKGROUND));
-        let (mx, my) = vmouse();
-        let input = (mx, my, is_mouse_button_pressed(MouseButton::Left));
+        let input = ui::content_input();
         let left = 80.0;
-        ui::title("Today's practice", left, 80.0);
+        ui::title("Today's practice", left, 80.0 + T);
         if self.items.is_empty() {
-            ui::body("Nothing to practice yet \u{2014} open Courses to begin.", left, 150.0, 18.0);
+            ui::body("Nothing to practice yet \u{2014} open Courses to begin.", left, 150.0 + T, 18.0);
         }
         for (i, item) in self.items.iter().enumerate() {
-            let y = 120.0 + i as f32 * 80.0;
+            let y = 120.0 + T + i as f32 * 80.0;
             draw_rectangle(left, y, vw() - 2.0 * left, 64.0, ui::rgb(colors::SURFACE_CONTAINER));
             ui::body(part_label(item.part), left + 20.0, y + 26.0, 14.0);
             crate::scene::ply_fonts::draw_body(
@@ -328,7 +363,7 @@ impl PlyScene for PracticeScene {
                 ui::rgb(colors::ON_SURFACE),
             );
         }
-        let by = (120.0 + self.items.len() as f32 * 80.0 + 20.0).min(vh() - 80.0);
+        let by = (120.0 + T + self.items.len() as f32 * 80.0 + 20.0).min(vh() - 80.0);
         if !self.items.is_empty() && ui::button("Start", left, by, 200.0, 56.0, true, input) {
             ctx.practice_queue = self
                 .items
@@ -345,7 +380,16 @@ impl PlyScene for PracticeScene {
             });
         }
         if ui::button("Back", left + 220.0, by, 140.0, 56.0, false, input) {
-            self.pending = Some(NeothesiaEvent::MainMenu(None));
+            self.pending = Some(NeothesiaEvent::Back);
+        }
+
+        let (mx, my) = vmouse();
+        if let Some(nav) = self
+            .header
+            .render(mx, my, is_mouse_button_pressed(MouseButton::Left))
+            .filter(|n| *n != NavItem::Practice)
+        {
+            self.pending = Some(nav.event(None));
         }
     }
 }

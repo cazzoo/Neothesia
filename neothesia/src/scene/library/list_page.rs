@@ -499,16 +499,8 @@ impl SongLibraryPage {
 
         let mut nav_event = None;
         let header_nav = self.header.render(mx, my, mouse_pressed);
-        if let Some(nav) = header_nav {
-            match nav {
-                NavItem::Back => {}
-                NavItem::Library => {}
-                NavItem::FreePlay => nav_event = Some(SongLibraryInteraction::NavigateToFreePlay),
-                NavItem::Practice | NavItem::Courses | NavItem::Profile => {
-                    nav_event = nav.app_event().map(SongLibraryInteraction::Navigate)
-                }
-                NavItem::Settings => nav_event = Some(SongLibraryInteraction::NavigateToSettings),
-            }
+        if let Some(nav) = header_nav.filter(|n| *n != NavItem::Library) {
+            nav_event = Some(SongLibraryInteraction::Navigate(nav.event(None)));
         }
 
         let sidebar_section = self.sidebar.render(mx, my, mouse_pressed);
@@ -562,8 +554,6 @@ fn format_relative_time(dt: chrono::DateTime<chrono::Utc>) -> String {
 pub enum SongLibraryInteraction {
     None,
     SelectSong(SongEntry),
-    NavigateToFreePlay,
-    /// Open another top-level screen (Courses, Today's practice, Profile).
+    /// Open another page from the header.
     Navigate(crate::NeothesiaEvent),
-    NavigateToSettings,
 }

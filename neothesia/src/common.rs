@@ -132,9 +132,9 @@ pub enum NeothesiaEvent {
         song: crate::Song,
         config: SessionConfig,
     },
-    ResumePlay(crate::Song, f32),
     FreePlay(Option<crate::Song>),
-    MainMenu(Option<crate::Song>),
+    /// Return to the page the player came from (the Library when there is none).
+    Back,
     ShowSettings,
     ShowCourses,
     StartLesson {
@@ -173,7 +173,6 @@ pub enum NeothesiaEvent {
         channel: u8,
         message: MidiMessage,
     },
-    Exit,
 }
 
 /// Playback parameters derived from a chosen session mode.

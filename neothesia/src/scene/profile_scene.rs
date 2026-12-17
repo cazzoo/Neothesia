@@ -8,6 +8,7 @@ use crate::progress::toasts::challenge_title;
 use crate::scene::courses::ui;
 use crate::scene::ply_fonts;
 use crate::scene::ply_scene::PlyScene;
+use crate::ui::components::{Header, NavItem};
 use crate::virtual_resolution::{vh, vmouse, vw};
 use macroquad::prelude::*;
 use neothesia_core::design::colors;
@@ -19,6 +20,7 @@ pub struct ProfileScene {
     snap: Option<ProfileSnapshot>,
     scroll: f32,
     pending: Option<NeothesiaEvent>,
+    header: Header,
 }
 
 impl ProfileScene {
@@ -28,6 +30,7 @@ impl ProfileScene {
             snap: ctx.progress.as_ref().map(|e| e.snapshot()),
             scroll: 0.0,
             pending: None,
+            header: Header::for_page(NavItem::Profile),
         }
     }
 }
@@ -48,9 +51,13 @@ fn section_title(text: &str, y: f32) {
 }
 
 impl PlyScene for ProfileScene {
+    fn route(&self) -> Option<crate::nav::Route> {
+        Some(crate::nav::Route::Profile)
+    }
+
     fn update(&mut self, _ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
         if is_key_pressed(KeyCode::Escape) {
-            return Some(NeothesiaEvent::MainMenu(None));
+            return Some(NeothesiaEvent::Back);
         }
         self.scroll = (self.scroll - mouse_wheel().1 * 40.0).max(0.0);
         self.pending.take()
@@ -58,25 +65,32 @@ impl PlyScene for ProfileScene {
 
     fn render(&mut self, ctx: &mut MacroquadContext) {
         clear_background(ui::rgb(colors::BACKGROUND));
+        self.render_content(ctx);
+        // Drawn last: scrolled content passes under it.
         let (mx, my) = vmouse();
-        let clicked = is_mouse_button_pressed(MouseButton::Left);
-        let input = (mx, my, clicked);
+        if let Some(nav) = self
+            .header
+            .render(mx, my, is_mouse_button_pressed(MouseButton::Left))
+            .filter(|n| *n != NavItem::Profile)
+        {
+            self.pending = Some(nav.event(None));
+        }
+    }
+}
+
+impl ProfileScene {
+    fn render_content(&mut self, ctx: &mut MacroquadContext) {
+        let input = ui::content_input();
         let Some(snap) = self.snap.clone() else {
-            ui::title("Profile", LEFT, 80.0);
-            ui::body("Progress could not be loaded.", LEFT, 130.0, 18.0);
-            if ui::button("Back", LEFT, 170.0, 140.0, 48.0, false, input) {
-                self.pending = Some(NeothesiaEvent::MainMenu(None));
-            }
+            ui::title("Profile", LEFT, 80.0 + ui::BELOW_HEADER);
+            ui::body("Progress could not be loaded.", LEFT, 130.0 + ui::BELOW_HEADER, 18.0);
             return;
         };
 
         let width = vw() - 2.0 * LEFT;
-        let mut y = 80.0 - self.scroll;
+        let mut y = 80.0 + ui::BELOW_HEADER - self.scroll;
 
         ui::title("Profile", LEFT, y);
-        if ui::button("Back", vw() - LEFT - 140.0, y - 36.0, 140.0, 44.0, false, input) {
-            self.pending = Some(NeothesiaEvent::MainMenu(None));
-        }
         y += 50.0;
 
         // Level

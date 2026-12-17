@@ -11,7 +11,9 @@ use crate::course::{
     lesson_stars,
 };
 use crate::scene::ply_scene::PlyScene;
+use crate::ui::components::{Header, NavItem};
 use crate::virtual_resolution::vmouse;
+use ui::BELOW_HEADER as T;
 use crate::NeothesiaEvent;
 use macroquad::prelude::*;
 use neothesia_core::design::colors;
@@ -29,11 +31,25 @@ pub struct LessonScene {
     phase: Phase,
     mic_only: bool,
     pending: Option<NeothesiaEvent>,
+    header: Header,
 }
 
-/// Where leaving a lesson goes: back to the song for a drill, else the Courses screen.
-fn exit_event(drill: bool) -> NeothesiaEvent {
-    if drill { NeothesiaEvent::ShowSongLibrary(None) } else { NeothesiaEvent::ShowCourses }
+/// Leaving a lesson returns to the page it was started from (course, Today's practice, or
+/// the song for a drill).
+fn exit_event(_drill: bool) -> NeothesiaEvent {
+    NeothesiaEvent::Back
+}
+
+/// The lesson cards highlight the tab the lesson belongs to.
+fn header_for(ctx: &MacroquadContext) -> Header {
+    let tab = if ctx.lesson.as_ref().is_some_and(|s| s.drill.is_some()) {
+        NavItem::Library
+    } else if ctx.practice_run {
+        NavItem::Practice
+    } else {
+        NavItem::Courses
+    };
+    Header::with_back(tab)
 }
 
 fn offer_label(o: Offer) -> &'static str {
@@ -93,6 +109,7 @@ impl LessonScene {
             phase: Phase::Instruction,
             mic_only: is_mic_only(&ctx.midi_input.devices()),
             pending: None,
+            header: header_for(ctx),
         })
     }
 
@@ -133,6 +150,7 @@ impl LessonScene {
             phase: Phase::Instruction,
             mic_only: is_mic_only(&ctx.midi_input.devices()),
             pending: None,
+            header: header_for(ctx),
         })
     }
 
@@ -189,7 +207,7 @@ impl LessonScene {
                 Phase::Offers(offers, "Want to change something?".to_string())
             }
         };
-        Some(Self { phase, mic_only, pending: None })
+        Some(Self { phase, mic_only, pending: None, header: header_for(ctx) })
     }
 
     /// Save stars, accuracy and the review step; returns the result phase.
@@ -368,11 +386,20 @@ impl PlyScene for LessonScene {
 
     fn render(&mut self, ctx: &mut MacroquadContext) {
         clear_background(ui::rgb(colors::BACKGROUND));
+        self.render_card(ctx);
         let (mx, my) = vmouse();
-        let input = (mx, my, is_mouse_button_pressed(MouseButton::Left));
+        if let Some(nav) = self.header.render(mx, my, is_mouse_button_pressed(MouseButton::Left)) {
+            self.pending = Some(nav.event(None));
+        }
+    }
+}
+
+impl LessonScene {
+    fn render_card(&mut self, ctx: &mut MacroquadContext) {
+        let input = ui::content_input();
         let left = 80.0;
         let Some(s) = ctx.lesson.as_ref() else {
-            self.pending = Some(NeothesiaEvent::ShowCourses);
+            self.pending = Some(NeothesiaEvent::Back);
             return;
         };
         let (title, instruction, warning) = match s.lesson() {
@@ -384,40 +411,40 @@ impl PlyScene for LessonScene {
             None => (String::new(), String::new(), None),
         };
         let drill = s.drill.is_some();
-        ui::title(&title, left, 90.0);
+        ui::title(&title, left, 90.0 + T);
 
         match &self.phase {
             Phase::Instruction => {
-                ui::body(&instruction, left, 150.0, 24.0);
+                ui::body(&instruction, left, 150.0 + T, 24.0);
                 let hands = s.lesson().map(|l| l.hands).unwrap_or(Hands::Right);
-                ui::body(&format!("{} \u{00b7} {}", hand_name(hands), next_rung_text(s)), left, 190.0, 16.0);
+                ui::body(&format!("{} \u{00b7} {}", hand_name(hands), next_rung_text(s)), left, 190.0 + T, 16.0);
                 if let Some(w) = warning {
-                    crate::scene::ply_fonts::draw_body(w, left, 230.0, 18.0, ui::rgb(colors::ERROR));
+                    crate::scene::ply_fonts::draw_body(w, left, 230.0 + T, 18.0, ui::rgb(colors::ERROR));
                 }
                 let start_label = if warning.is_some() { "Play anyway" } else { "Start" };
-                if ui::button(start_label, left, 300.0, 220.0, 56.0, true, input) {
+                if ui::button(start_label, left, 300.0 + T, 220.0, 56.0, true, input) {
                     self.pending = self.start_rung(ctx);
-                } else if !drill && ui::button("Skip", left + 240.0, 300.0, 140.0, 56.0, false, input) {
+                } else if !drill && ui::button("Skip", left + 240.0, 300.0 + T, 140.0, 56.0, false, input) {
                     self.pending = Some(Self::skip(ctx));
-                } else if ui::button("Back", left + if drill { 240.0 } else { 400.0 }, 300.0, 140.0, 56.0, false, input) {
+                } else if ui::button("Back", left + if drill { 240.0 } else { 400.0 }, 300.0 + T, 140.0, 56.0, false, input) {
                     self.pending = Some(exit_event(drill));
                 }
             }
             Phase::Between(text) => {
-                ui::body(text, left, 150.0, 24.0);
+                ui::body(text, left, 150.0 + T, 24.0);
                 let label = format!("Rung {}/{}", s.passed_rungs + 1, s.passed_rungs + s.ladder.remaining());
-                ui::body(&label, left, 190.0, 16.0);
-                if ui::button("Go", left, 260.0, 200.0, 56.0, true, input) {
+                ui::body(&label, left, 190.0 + T, 16.0);
+                if ui::button("Go", left, 260.0 + T, 200.0, 56.0, true, input) {
                     self.pending = self.start_rung(ctx);
-                } else if ui::button("Back", left + 220.0, 260.0, 140.0, 56.0, false, input) {
+                } else if ui::button("Back", left + 220.0, 260.0 + T, 140.0, 56.0, false, input) {
                     self.pending = Some(exit_event(drill));
                 }
             }
             Phase::Offers(offers, text) => {
-                ui::body(text, left, 150.0, 24.0);
+                ui::body(text, left, 150.0 + T, 24.0);
                 let mut chosen = None;
                 for (i, o) in offers.iter().enumerate() {
-                    let y = 200.0 + i as f32 * 68.0;
+                    let y = 200.0 + T + i as f32 * 68.0;
                     if ui::button(offer_label(*o), left, y, 280.0, 52.0, *o == Offer::KeepTrying, input) {
                         chosen = Some(*o);
                     }
@@ -436,9 +463,9 @@ impl PlyScene for LessonScene {
                 } else {
                     format!("{}   {:.0} %", ui::stars_text(*stars), accuracy * 100.0)
                 };
-                ui::body(&score, left, 160.0, 40.0);
+                ui::body(&score, left, 160.0 + T, 40.0);
                 let next = Self::next_target(ctx);
-                let mut y = 240.0;
+                let mut y = 240.0 + T;
                 if next.is_some() && ui::button("Next lesson", left, y, 220.0, 56.0, true, input) {
                     self.pending = Some(Self::go_next(ctx));
                 }
@@ -454,7 +481,7 @@ impl PlyScene for LessonScene {
                     }
                     self.pending = self.start_rung(ctx);
                 }
-                let back = if drill { "Back to songs" } else { "Back to course" };
+                let back = if drill { "Back to song" } else { "Back" };
                 if ui::button(back, left, y + 72.0, 220.0, 56.0, false, input) {
                     self.pending = Some(exit_event(drill));
                 }

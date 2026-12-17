@@ -26,8 +26,7 @@ pub struct PlySettingsScene {
 
 impl PlySettingsScene {
     pub fn new() -> Self {
-        let mut header = Header::new();
-        header.set_active_nav(NavItem::Settings);
+        let header = Header::for_page(NavItem::Settings);
 
         let mut sidebar = Sidebar::new();
         sidebar.set_active_section(SidebarSection::MidiLibrary);
@@ -361,6 +360,10 @@ impl PlySettingsScene {
 }
 
 impl PlyScene for PlySettingsScene {
+    fn route(&self) -> Option<crate::nav::Route> {
+        Some(crate::nav::Route::Settings)
+    }
+
     fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
         self.poll_import(ctx);
 
@@ -525,21 +528,11 @@ impl PlyScene for PlySettingsScene {
             }
         }
 
-        let header_nav = self.header.render(mouse_x, mouse_y, mouse_pressed);
-        if let Some(nav) = header_nav {
-            match nav {
-                NavItem::Back => {}
-                NavItem::Library => {
-                    self.pending_nav_event = Some(NeothesiaEvent::ShowSongLibrary(None));
-                }
-                NavItem::FreePlay => {
-                    self.pending_nav_event = Some(NeothesiaEvent::FreePlay(None));
-                }
-                NavItem::Practice | NavItem::Courses | NavItem::Profile => {
-                    self.pending_nav_event = nav.app_event();
-                }
-                NavItem::Settings => {}
-            }
+        match self.header.render(mouse_x, mouse_y, mouse_pressed) {
+            // Back resumes a song paused into Settings, like Escape.
+            Some(NavItem::Back) => self.pending_nav_event = Some(NeothesiaEvent::ResumeFromSettings),
+            Some(NavItem::Settings) | None => {}
+            Some(nav) => self.pending_nav_event = Some(nav.event(None)),
         }
 
         self.render_settings_sidebar(mouse_x, mouse_y, mouse_pressed);

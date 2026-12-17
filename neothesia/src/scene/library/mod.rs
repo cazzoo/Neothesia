@@ -54,10 +54,14 @@ impl PlyScene for PlySongLibraryScene {
         }
 
         if is_key_pressed(KeyCode::Escape) {
-            return Some(NeothesiaEvent::MainMenu(self.song.take()));
+            return Some(NeothesiaEvent::Back);
         }
 
         self.pending_event.take()
+    }
+
+    fn route(&self) -> Option<crate::nav::Route> {
+        Some(crate::nav::Route::Library)
     }
 
     fn render(&mut self, _ctx: &mut MacroquadContext) {
@@ -81,14 +85,8 @@ impl PlyScene for PlySongLibraryScene {
                     }
                 }
             }
-            SongLibraryInteraction::NavigateToFreePlay => {
-                self.pending_event = Some(NeothesiaEvent::FreePlay(self.song.take()));
-            }
             SongLibraryInteraction::Navigate(ev) => {
                 self.pending_event = Some(ev);
-            }
-            SongLibraryInteraction::NavigateToSettings => {
-                self.pending_event = Some(NeothesiaEvent::ShowSettings);
             }
             SongLibraryInteraction::None => {}
         }
@@ -149,10 +147,14 @@ impl PlyScene for PlySongSelectedScene {
         }
 
         if is_key_pressed(KeyCode::Escape) {
-            return Some(NeothesiaEvent::ShowSongLibrary(self.song.take()));
+            return Some(NeothesiaEvent::Back);
         }
 
         self.pending_event.take()
+    }
+
+    fn route(&self) -> Option<crate::nav::Route> {
+        self.song.clone().map(|s| crate::nav::Route::Song(Box::new(s)))
     }
 
     fn render(&mut self, _ctx: &mut MacroquadContext) {
@@ -165,13 +167,10 @@ impl PlyScene for PlySongSelectedScene {
 
             match page.render(mx, my, mouse_pressed, mouse_down) {
                 SongSelectedInteraction::NavigateBack => {
-                    self.pending_event = Some(NeothesiaEvent::ShowSongLibrary(self.song.take()));
+                    self.pending_event = Some(NeothesiaEvent::Back);
                 }
                 SongSelectedInteraction::NavigateToFreePlay => {
-                    self.pending_event = Some(NeothesiaEvent::FreePlay(self.song.take()));
-                }
-                SongSelectedInteraction::NavigateToSettings => {
-                    self.pending_event = Some(NeothesiaEvent::ShowSettings);
+                    self.pending_event = Some(NeothesiaEvent::FreePlay(self.song.clone()));
                 }
                 SongSelectedInteraction::Navigate(ev) => {
                     self.pending_event = Some(ev);
@@ -180,7 +179,7 @@ impl PlyScene for PlySongSelectedScene {
                     log::info!("Mode selected: {:?}", mode);
                 }
                 SongSelectedInteraction::StartSession { config } => {
-                    if let Some(song) = self.song.take() {
+                    if let Some(song) = self.song.clone() {
                         self.pending_event = Some(NeothesiaEvent::StartSession { song, config });
                     }
                 }

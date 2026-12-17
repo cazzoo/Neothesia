@@ -19,24 +19,43 @@ fn create_conf() -> Conf {
 // Use existing modules from crate root
 use crate::context_macroquad::MacroquadContext;
 use crate::song::Song;
-use crate::scene::{PlyScene, PlyMenuScene, PlyPlayingScene, PlyFreeplayScene, PlyScoreScene, PlySettingsScene, PlySongLibraryScene, PlySongSelectedScene};
+use crate::nav::{History, Route, RouteKey};
+use crate::scene::{PlyScene, PlyPlayingScene, PlyFreeplayScene, PlyScoreScene, PlySettingsScene, PlySongLibraryScene, PlySongSelectedScene};
 use crate::NeothesiaEvent;
 
 struct MacroquadNeothesia {
     context: MacroquadContext,
     current_scene: Box<dyn PlyScene>,
     event_queue: Vec<NeothesiaEvent>,
-    /// Set by the `Exit` event (menu Exit button, Esc); the main loop then shuts down.
-    exit_requested: bool,
+    /// Pages the player left, for Back.
+    history: History<Route>,
     /// Drops microphone notes the game itself is sounding.
     mic_guard: crate::mic_filter::MicGuard,
     /// A song scene is the current scene (celebrations wait while this is true).
     song_playing: bool,
 }
 
-/// The app quits when a scene asked for it or the window was closed.
-fn should_exit(exit_requested: bool, window_quit_requested: bool) -> bool {
-    exit_requested || window_quit_requested
+/// Where a navigation event leads: `Some(Some(page))` opens a page, `Some(None)` a screen
+/// that is not a page (playing, score, lesson cards), `None` is not a navigation.
+fn destination(event: &NeothesiaEvent) -> Option<Option<RouteKey>> {
+    use NeothesiaEvent as E;
+    Some(match event {
+        E::ShowSongLibrary(_) => Some(RouteKey::Library),
+        E::ShowSongSelected { song, .. } => Some(RouteKey::Song(crate::nav::song_key(song))),
+        E::ShowCourses => Some(RouteKey::Courses(None)),
+        E::StartPractice => Some(RouteKey::Practice),
+        E::ShowProfile => Some(RouteKey::Profile),
+        E::ShowSettings => Some(RouteKey::Settings),
+        E::FreePlay(_) => Some(RouteKey::FreePlay),
+        E::StartSession { .. }
+        | E::StartLesson { .. }
+        | E::StartDrill { .. }
+        | E::StartLessonRung { .. }
+        | E::LessonRungDone { .. }
+        | E::ShowMicCalibration
+        | E::ShowScore { .. } => None,
+        E::Back | E::ResumeFromSettings | E::MidiInput { .. } => return None,
+    })
 }
 
 impl MacroquadNeothesia {
@@ -52,7 +71,7 @@ impl MacroquadNeothesia {
             context,
             current_scene,
             event_queue: Vec::new(),
-            exit_requested: false,
+            history: History::default(),
             mic_guard: Default::default(),
             song_playing: false,
         }
@@ -191,7 +210,6 @@ impl MacroquadNeothesia {
         let starts_song = matches!(
             event,
             NeothesiaEvent::StartSession { .. }
-                | NeothesiaEvent::ResumePlay(..)
                 | NeothesiaEvent::ResumeFromSettings
                 | NeothesiaEvent::StartLessonRung { .. }
         );
@@ -210,7 +228,57 @@ impl MacroquadNeothesia {
         }
     }
 
+    /// Build the scene for a page.
+    fn open(&mut self, route: Route) {
+        let ctx = &mut self.context;
+        self.current_scene = match route {
+            Route::Library => {
+                let mut scene = PlySongLibraryScene::new(None);
+                scene.load_songs(ctx);
+                Box::new(scene)
+            }
+            Route::Song(song) => Box::new(PlySongSelectedScene::new(*song)),
+            Route::Courses { course } => {
+                let mut scene = crate::scene::courses::CoursesScene::new(ctx);
+                if let Some(id) = course {
+                    scene.open_course(&id);
+                }
+                Box::new(scene)
+            }
+            Route::Practice => Box::new(crate::scene::courses::PracticeScene::new(ctx)),
+            Route::Profile => Box::new(crate::scene::ProfileScene::new(ctx)),
+            Route::Settings => {
+                let mut scene = PlySettingsScene::new();
+                scene.initialize(ctx);
+                Box::new(scene)
+            }
+            Route::FreePlay(song) => Box::new(PlyFreeplayScene::new(song.map(|s| *s), ctx)),
+        };
+    }
+
+    /// Remember the page being left; false when the event would reopen the current page.
+    fn record_navigation(&mut self, event: &NeothesiaEvent) -> bool {
+        let Some(to) = destination(event) else {
+            return true;
+        };
+        let from = self.current_scene.route();
+        if to.is_some() && from.as_ref().map(Route::key) == to {
+            return false;
+        }
+        if !matches!(to, Some(RouteKey::Settings)) {
+            // Leaving a paused song for anything but Settings: it will not be resumed.
+            self.context.resume_song = None;
+            self.context.resume_playback_time = None;
+        }
+        log::debug!("nav: leave {:?} for {:?}", from.as_ref().map(Route::key), to);
+        self.history.leave(from, to.as_ref());
+        true
+    }
+
     fn handle_event(&mut self, event: NeothesiaEvent) {
+        if !self.record_navigation(&event) {
+            return;
+        }
         self.sync_lumi_lifecycle(&event);
         if !matches!(event, NeothesiaEvent::MidiInput { .. }) {
             // Day rollover: streak evaluation and new daily challenges.
@@ -224,44 +292,34 @@ impl MacroquadNeothesia {
                 self.context.session = config;
                 self.current_scene = Box::new(PlyPlayingScene::new(song, &self.context.session)) as Box<dyn PlyScene>;
             }
-            NeothesiaEvent::ResumePlay(song, resume_time) => {
-                log::info!("🎯 EVENT: ResumePlay song '{}' at {:.1}s", song.file.name, resume_time);
-                self.current_scene = Box::new(PlyPlayingScene::new_resumed(song, resume_time, &self.context.session)) as Box<dyn PlyScene>;
-            }
             NeothesiaEvent::FreePlay(song) => {
                 log::info!("🎯 EVENT: FreePlay with song: {:?}", song.as_ref().map(|s| &s.file.name));
-                self.context.resume_playback_time = None;
-                self.current_scene = Box::new(PlyFreeplayScene::new(song, &mut self.context)) as Box<dyn PlyScene>;
+                self.open(Route::FreePlay(song.map(Box::new)));
             }
-            NeothesiaEvent::MainMenu(song) => {
-                log::info!("🎯 EVENT: MainMenu with song: {:?}", song.as_ref().map(|s| &s.file.name));
+            NeothesiaEvent::Back => {
+                // Back from a song or lesson: the song's own MIDI gain no longer applies.
                 let playback_gain = self.context.config.playback_gain();
                 self.context.output_manager.connection().set_gain(playback_gain);
-                self.current_scene = Box::new(PlyMenuScene::new(song)) as Box<dyn PlyScene>;
+                let current = self.current_scene.route().map(|r| r.key());
+                let route = self.history.back(current.as_ref()).unwrap_or(Route::Library);
+                log::debug!("nav: back from {:?} to {:?}", current, route.key());
+                if current != Some(route.key()) {
+                    self.open(route);
+                }
             }
-            NeothesiaEvent::ShowSettings => {
-                let mut scene = PlySettingsScene::new();
-                scene.initialize(&mut self.context);
-                self.current_scene = Box::new(scene) as Box<dyn PlyScene>;
-            }
-            NeothesiaEvent::ShowCourses => {
-                let scene = crate::scene::courses::CoursesScene::new(&mut self.context);
-                self.current_scene = Box::new(scene) as Box<dyn PlyScene>;
-            }
-            NeothesiaEvent::StartPractice => {
-                let scene = crate::scene::courses::PracticeScene::new(&mut self.context);
-                self.current_scene = Box::new(scene) as Box<dyn PlyScene>;
-            }
+            NeothesiaEvent::ShowSettings => self.open(Route::Settings),
+            NeothesiaEvent::ShowCourses => self.open(Route::Courses { course: None }),
+            NeothesiaEvent::StartPractice => self.open(Route::Practice),
             NeothesiaEvent::StartLesson { course_id, lesson_id } => {
                 match crate::scene::courses::LessonScene::begin(&mut self.context, &course_id, &lesson_id) {
                     Some(scene) => self.current_scene = Box::new(scene) as Box<dyn PlyScene>,
-                    None => self.event_queue.push(NeothesiaEvent::ShowCourses),
+                    None => self.event_queue.push(NeothesiaEvent::Back),
                 }
             }
             NeothesiaEvent::StartDrill { song_path, section } => {
                 match crate::scene::courses::LessonScene::begin_drill(&mut self.context, &song_path, &section) {
                     Some(scene) => self.current_scene = Box::new(scene) as Box<dyn PlyScene>,
-                    None => self.event_queue.push(NeothesiaEvent::ShowSongLibrary(None)),
+                    None => self.event_queue.push(NeothesiaEvent::Back),
                 }
             }
             NeothesiaEvent::StartLessonRung { song, play } => {
@@ -271,13 +329,10 @@ impl MacroquadNeothesia {
             NeothesiaEvent::LessonRungDone { accuracy } => {
                 match crate::scene::courses::LessonScene::after_rung(&mut self.context, accuracy) {
                     Some(scene) => self.current_scene = Box::new(scene) as Box<dyn PlyScene>,
-                    None => self.event_queue.push(NeothesiaEvent::ShowCourses),
+                    None => self.event_queue.push(NeothesiaEvent::Back),
                 }
             }
-            NeothesiaEvent::ShowProfile => {
-                let scene = crate::scene::ProfileScene::new(&mut self.context);
-                self.current_scene = Box::new(scene) as Box<dyn PlyScene>;
-            }
+            NeothesiaEvent::ShowProfile => self.open(Route::Profile),
             NeothesiaEvent::ShowMicCalibration => {
                 self.current_scene =
                     Box::new(crate::scene::MicCalibrationScene::new(&self.context)) as Box<dyn PlyScene>;
@@ -292,19 +347,13 @@ impl MacroquadNeothesia {
                     log::info!("🎯 EVENT: ResumeFromSettings to play at {:.1}s", resume_time);
                     self.current_scene = Box::new(PlyPlayingScene::new_resumed(song, resume_time, &self.context.session)) as Box<dyn PlyScene>;
                 } else {
-                    // Fallback to menu if no resume state
-                    log::warn!("🎯 EVENT: ResumeFromSettings but no resume state, going to menu");
-                    self.current_scene = Box::new(PlyMenuScene::new(None)) as Box<dyn PlyScene>;
+                    // Settings was not opened from a paused song: plain Back.
+                    self.event_queue.push(NeothesiaEvent::Back);
                 }
             }
-            NeothesiaEvent::ShowSongLibrary(song) => {
-                let mut scene = PlySongLibraryScene::new(song);
-                scene.load_songs(&mut self.context);
-                self.current_scene = Box::new(scene) as Box<dyn PlyScene>;
-            }
+            NeothesiaEvent::ShowSongLibrary(_) => self.open(Route::Library),
             NeothesiaEvent::ShowSongSelected { song, entry: _ } => {
-                let scene = PlySongSelectedScene::new(song);
-                self.current_scene = Box::new(scene) as Box<dyn PlyScene>;
+                self.open(Route::Song(Box::new(song)));
             }
             NeothesiaEvent::ShowScore { song, score_data } => {
                 self.context.resume_playback_time = None;
@@ -333,9 +382,6 @@ impl MacroquadNeothesia {
             }
             NeothesiaEvent::MidiInput { channel, message } => {
                 self.current_scene.handle_midi_event(channel, &message);
-            }
-            NeothesiaEvent::Exit => {
-                self.exit_requested = true;
             }
         }
     }
@@ -373,10 +419,10 @@ pub async fn main() {
 
     let mut app = MacroquadNeothesia::new();
     let mut last_frame_time = std::time::Instant::now();
-    let mut frame_count: u32 = 0;
     let mut stats = crate::frame_stats::FrameStats::default();
     let log_every = crate::frame_stats::log_interval_from_env();
     let mut last_log = get_time();
+    let mut frame_count: u32 = 0;
 
     loop {
         let delta = last_frame_time.elapsed();
@@ -385,22 +431,16 @@ pub async fn main() {
         // Log window and input state periodically
         frame_count += 1;
         if frame_count % 60 == 0 {
-            // Every 60 frames (~1 second at 60fps)
-            let screen_w = screen_width();
-            let screen_h = screen_height();
             let (mouse_x, mouse_y) = mouse_position();
-            let mouse_left = is_mouse_button_pressed(MouseButton::Left);
-            let mouse_down = is_mouse_button_down(MouseButton::Left);
-            
             log::info!(
                 "[MAIN] Frame {}: Screen={:.0}x{:.0}, Mouse=({:.1},{:.1}), Left: pressed={} down={}",
-                frame_count, screen_w, screen_h, mouse_x, mouse_y, mouse_left, mouse_down
+                frame_count, screen_width(), screen_height(), mouse_x, mouse_y,
+                is_mouse_button_pressed(MouseButton::Left), is_mouse_button_down(MouseButton::Left)
             );
         }
 
-        // `Exit` is handled inside `update` (it sets `exit_requested`); a window close
-        // is held back by `prevent_quit` so the LUMI can be released before we leave.
-        if should_exit(app.exit_requested, is_quit_requested()) {
+        // A window close is held back by `prevent_quit` so the LUMI can be released first.
+        if is_quit_requested() {
             break;
         }
 
@@ -441,12 +481,18 @@ pub async fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::should_exit;
+    use super::destination;
+    use crate::NeothesiaEvent as E;
+    use crate::nav::RouteKey;
 
     #[test]
-    fn exits_on_scene_request_or_window_close() {
-        assert!(!should_exit(false, false));
-        assert!(should_exit(true, false), "menu Exit / Esc");
-        assert!(should_exit(false, true), "window close");
+    fn pages_and_screens() {
+        assert_eq!(destination(&E::ShowCourses), Some(Some(RouteKey::Courses(None))));
+        assert_eq!(destination(&E::ShowSongLibrary(None)), Some(Some(RouteKey::Library)));
+        assert_eq!(destination(&E::StartPractice), Some(Some(RouteKey::Practice)));
+        assert_eq!(destination(&E::ShowMicCalibration), Some(None), "not a page");
+        assert_eq!(destination(&E::LessonRungDone { accuracy: 1.0 }), Some(None));
+        assert_eq!(destination(&E::Back), None, "Back is resolved by the history");
+        assert_eq!(destination(&E::ResumeFromSettings), None);
     }
 }

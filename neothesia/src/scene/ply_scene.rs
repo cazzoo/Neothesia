@@ -14,7 +14,6 @@ use crate::{
 };
 use std::time::Duration;
 
-use crate::scene::focus::{ElementType, FocusableElement, FocusList};
 use crate::render::ply::PianoKeyboardRenderer;
 use crate::ui::components::{Header, NavItem};
 use crate::virtual_resolution::{vh, vmouse, vw};
@@ -24,24 +23,6 @@ use neothesia_core::design::{colors, spacing};
 use piano_layout::KeyboardLayout;
 
 const SIDEBAR_WIDTH: f32 = 256.0;
-fn song_entry_from_song(song: &Song) -> crate::song_library::SongEntry {
-    crate::song_library::SongEntry {
-        id: song.song_id.unwrap_or(0),
-        file_path: std::path::PathBuf::from(&song.file.name),
-        name: song.file.name.clone(),
-        difficulty: 5,
-        duration_secs: 300,
-        track_count: song.file.tracks.len(),
-        play_count: 0,
-        last_score: None,
-        best_score: None,
-        last_played_at: None,
-        created_at: chrono::Utc::now(),
-        genre: Some("Classical".to_string()),
-        labels: Vec::new(),
-    }
-}
-
 /// PLY-specific scene trait
 pub trait PlyScene {
     /// Update the scene logic
@@ -69,377 +50,16 @@ pub trait PlyScene {
     /// Called when the background library scan has finished
     fn on_library_updated(&mut self, _ctx: &mut MacroquadContext) {}
 
+    /// The page this scene shows, for Back; `None` for screens that are not pages
+    /// (playing, score, lesson cards, mic calibration).
+    fn route(&self) -> Option<crate::nav::Route> {
+        None
+    }
+
     /// Short type name, for frame-time logs.
     fn debug_name(&self) -> &'static str {
         let full = std::any::type_name::<Self>();
         full.rsplit("::").next().unwrap_or(full)
-    }
-}
-
-/// PLY Menu Scene
-pub struct PlyMenuScene {
-    song: Option<Song>,
-    input_manager: FocusList,
-    /// Level, XP into the level, level cost, streak days; read from the engine once.
-    progress: Option<(u32, u32, u32, u32)>,
-    progress_loaded: bool,
-}
-
-impl PlyMenuScene {
-    pub fn new(song: Option<Song>) -> Self {
-        let mut input_manager = FocusList::new();
-
-        // Register menu options as focusable elements
-        // Options: Play Song (only if song), Free Play, Song Library, Settings, Exit
-        let menu_options = if song.is_some() {
-            vec![
-                ("menu_play".to_string(), "Play Song".to_string()),
-                ("menu_practice".to_string(), "Today's practice".to_string()),
-                ("menu_courses".to_string(), "Courses".to_string()),
-                ("menu_profile".to_string(), "Profile".to_string()),
-                ("menu_freeplay".to_string(), "Free Play".to_string()),
-                ("menu_library".to_string(), "Song Library".to_string()),
-                ("menu_settings".to_string(), "Settings".to_string()),
-                ("menu_exit".to_string(), "Exit".to_string()),
-            ]
-        } else {
-            vec![
-                ("menu_practice".to_string(), "Today's practice".to_string()),
-                ("menu_courses".to_string(), "Courses".to_string()),
-                ("menu_profile".to_string(), "Profile".to_string()),
-                ("menu_freeplay".to_string(), "Free Play".to_string()),
-                ("menu_library".to_string(), "Song Library".to_string()),
-                ("menu_settings".to_string(), "Settings".to_string()),
-                ("menu_exit".to_string(), "Exit".to_string()),
-            ]
-        };
-
-        for (i, (id, label)) in menu_options.into_iter().enumerate() {
-            input_manager.focus().register_element(FocusableElement {
-                id,
-                label,
-                element_type: ElementType::Button,
-                position: (0.0, 0.0), // Will be updated in render()
-                size: (200.0, 40.0),
-                focusable: true,
-            });
-        }
-
-        // Focus first element initially
-        let first_id = input_manager
-            .focus()
-            .elements()
-            .first()
-            .map(|e| e.id.clone());
-        if let Some(id) = first_id {
-            input_manager.focus().set_focus(&id);
-        }
-
-        Self {
-            song,
-            input_manager,
-            progress: None,
-            progress_loaded: false,
-        }
-    }
-}
-
-impl PlyMenuScene {
-    /// Get the index of the currently focused option
-    fn focused_index(&self) -> Option<usize> {
-        // Use the immutable accessor from FocusList
-        self.input_manager.focused_index()
-    }
-
-    /// Activate the currently focused option
-    fn activate_focused(&mut self, ctx: &mut MacroquadContext) -> Option<NeothesiaEvent> {
-        if let Some(focused) = self.input_manager.focus().focused_element() {
-            let has_song = self.song.is_some();
-
-            match focused.id.as_str() {
-                "menu_play" => {
-                    if has_song {
-                        if let Some(song) = self.song.take() {
-                            // Check if we should resume playback
-                            if let Some(resume_time) = ctx.resume_playback_time.take() {
-                                return Some(NeothesiaEvent::ResumePlay(song, resume_time));
-                            }
-                            return Some(NeothesiaEvent::StartSession {
-                                song,
-                                config: ctx.session.clone(),
-                            });
-                        }
-                    }
-                }
-                "menu_practice" => {
-                    return Some(NeothesiaEvent::StartPractice);
-                }
-                "menu_courses" => {
-                    return Some(NeothesiaEvent::ShowCourses);
-                }
-                "menu_profile" => {
-                    return Some(NeothesiaEvent::ShowProfile);
-                }
-                "menu_freeplay" => {
-                    ctx.resume_playback_time = None;
-                    return Some(NeothesiaEvent::FreePlay(self.song.take()));
-                }
-                "menu_library" => {
-                    ctx.resume_playback_time = None;
-                    return Some(NeothesiaEvent::ShowSongLibrary(self.song.take()));
-                }
-                "menu_settings" => {
-                    return Some(NeothesiaEvent::ShowSettings);
-                }
-                "menu_exit" => {
-                    return Some(NeothesiaEvent::Exit);
-                }
-                _ => {}
-            }
-        }
-        None
-    }
-}
-
-impl PlyScene for PlyMenuScene {
-    fn update(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent> {
-        use macroquad::prelude::*;
-
-        // Update unified input manager
-        self.input_manager.update(delta.as_secs_f64());
-
-        if !self.progress_loaded {
-            self.progress_loaded = true;
-            self.progress = ctx.progress.as_ref().map(|e| {
-                let s = e.snapshot();
-                (s.level, s.xp_into_level, s.level_cost, s.streak.current)
-            });
-        }
-
-        // Handle keyboard input - set keyboard priority when navigating
-        if is_key_pressed(KeyCode::Escape) {
-            return Some(NeothesiaEvent::Exit);
-        }
-
-        if is_key_pressed(KeyCode::Up) {
-            // Set keyboard priority when using arrow keys
-            self.input_manager
-                .focus()
-                .set_keyboard_priority();
-            self.input_manager.focus().focus_previous();
-        }
-
-        if is_key_pressed(KeyCode::Down) {
-            // Set keyboard priority when using arrow keys
-            self.input_manager
-                .focus()
-                .set_keyboard_priority();
-            self.input_manager.focus().focus_next();
-        }
-
-        if is_key_pressed(KeyCode::Enter) {
-            // Set keyboard priority when activating
-            self.input_manager
-                .focus()
-                .set_keyboard_priority();
-            return self.activate_focused(ctx);
-        }
-
-        if is_key_pressed(KeyCode::S) {
-            return Some(NeothesiaEvent::ShowSettings);
-        }
-
-        // Handle mouse hover with unified input system
-        let (mouse_x, mouse_y) = vmouse();
-
-        // Update mouse position in unified input manager
-        self.input_manager
-            .focus()
-            .update_mouse_position(mouse_x, mouse_y);
-
-        let screen_w = vw();
-        let screen_h = vh();
-        let center_x = screen_w / 2.0;
-        let center_y = screen_h / 2.0;
-
-        // Menu option positions (must match render())
-        let start_y = center_y;
-        let option_height = 40.0;
-        let menu_start_x = center_x - 80.0;
-
-        // Check if a song is loaded
-        let has_song = self.song.is_some();
-
-        // Check if mouse is over any menu option - update focus based on input priority
-        if self.input_manager.focus().has_mouse_priority() {
-            if mouse_x >= menu_start_x && mouse_x <= menu_start_x + 200.0 {
-                // Get menu option IDs based on whether song is loaded
-                let option_ids: Vec<&str> = if has_song {
-                    vec![
-                        "menu_play",
-                        "menu_practice",
-                        "menu_courses",
-                        "menu_profile",
-                        "menu_freeplay",
-                        "menu_library",
-                        "menu_settings",
-                        "menu_exit",
-                    ]
-                } else {
-                    vec![
-                        "menu_practice",
-                        "menu_courses",
-                        "menu_profile",
-                        "menu_freeplay",
-                        "menu_library",
-                        "menu_settings",
-                        "menu_exit",
-                    ]
-                };
-
-                for (i, option_id) in option_ids.iter().enumerate() {
-                    let option_y = start_y + (i as f32 * option_height);
-                    if mouse_y >= option_y && mouse_y <= option_y + option_height {
-                        // Set focus to the hovered option using unified input manager
-                        self.input_manager.focus().set_focus(option_id);
-                        break;
-                    }
-                }
-            }
-        }
-
-        // Handle mouse click
-        if is_mouse_button_pressed(MouseButton::Left) {
-            return self.activate_focused(ctx);
-        }
-
-        None
-    }
-
-    fn render(&mut self, _ctx: &mut MacroquadContext) {
-        use macroquad::prelude::*;
-
-        clear_background(BLACK);
-
-        let screen_w = vw();
-        let screen_h = vh();
-        let center_x = screen_w / 2.0;
-        let center_y = screen_h / 2.0;
-
-        // Draw title with headline font
-        crate::scene::ply_fonts::draw_headline(
-            "NEOTHESIA",
-            center_x - 100.0,
-            center_y - 150.0,
-            50.0,
-            Color::from_rgba(255, 255, 255, 255),
-        );
-
-        // Draw song info if available
-        if let Some(song) = &self.song {
-            crate::scene::ply_fonts::draw_body(
-                &format!("Song: {}", song.file.name),
-                center_x - 150.0,
-                center_y - 80.0,
-                20.0,
-                Color::from_rgba(200, 200, 255, 255),
-            );
-        } else {
-            crate::scene::ply_fonts::draw_body(
-                "No song loaded",
-                center_x - 80.0,
-                center_y - 80.0,
-                20.0,
-                Color::from_rgba(255, 100, 100, 255),
-            );
-            crate::scene::ply_fonts::draw_body(
-                "Use --midi-file <path> to load a song",
-                center_x - 200.0,
-                center_y - 50.0,
-                14.0,
-                Color::from_rgba(150, 150, 150, 255),
-            );
-        }
-
-        // Build menu options dynamically based on whether song is loaded
-        let has_song = self.song.is_some();
-        let options: Vec<&str> = if has_song {
-            vec!["Play Song", "Today's practice", "Courses", "Profile", "Free Play", "Song Library", "Settings", "Exit"]
-        } else {
-            vec!["Today's practice", "Courses", "Profile", "Free Play", "Song Library", "Settings", "Exit"]
-        };
-
-        // Get input priority for focus indicator color
-        let has_keyboard_priority = self
-            .input_manager
-            .focus()
-            .has_keyboard_priority();
-
-        let start_y = center_y;
-        for (i, option) in options.iter().enumerate() {
-            let is_focused = Some(i) == self.focused_index();
-
-            // Use unified focus indicator - single color based on input priority
-            let color = if is_focused {
-                if has_keyboard_priority {
-                    Color::from_rgba(160, 81, 255, 255) // Purple for keyboard focus
-                } else {
-                    Color::from_rgba(100, 200, 100, 255) // Green for mouse focus
-                }
-            } else {
-                Color::from_rgba(150, 150, 150, 255) // Gray for normal
-            };
-
-            let prefix = if is_focused { "> " } else { "  " };
-
-            crate::scene::ply_fonts::draw_body(
-                &format!("{}{}", prefix, option),
-                center_x - 80.0,
-                start_y + (i as f32 * 40.0),
-                24.0,
-                color,
-            );
-        }
-
-        // Level bar and streak
-        if let Some((level, into, cost, streak)) = self.progress {
-            let w = 260.0;
-            let x = 40.0;
-            let bar_y = 60.0;
-            draw_rectangle(x, bar_y, w, 10.0, Color::from_rgba(37, 37, 44, 255));
-            draw_rectangle(
-                x,
-                bar_y,
-                w * (into as f32 / cost.max(1) as f32).clamp(0.0, 1.0),
-                10.0,
-                Color::from_rgba(219, 144, 255, 255),
-            );
-            crate::scene::ply_fonts::draw_body(
-                &format!("Level {level}  \u{00b7}  {} XP to level {}", cost - into, level + 1),
-                x,
-                bar_y - 10.0,
-                16.0,
-                Color::from_rgba(200, 200, 210, 255),
-            );
-            if streak > 0 {
-                crate::scene::ply_fonts::draw_body(
-                    &format!("Streak {streak} {}", if streak == 1 { "day" } else { "days" }),
-                    x,
-                    bar_y + 32.0,
-                    16.0,
-                    Color::from_rgba(255, 160, 80, 255),
-                );
-            }
-        }
-
-        // Draw instructions with body font
-        crate::scene::ply_fonts::draw_body(
-            "Use UP/DOWN to select, ENTER to choose, or click with mouse",
-            center_x - 230.0,
-            screen_h - 50.0,
-            14.0,
-            Color::from_rgba(100, 100, 100, 255),
-        );
     }
 }
 
@@ -1045,13 +665,9 @@ impl PlyPlayingScene {
     }
 
     /// Record this run (every expected note with its outcome) at song end.
-    /// Where leaving a lesson rung goes: the song list for a drill, else Courses.
+    /// Leaving a lesson rung returns to the page the lesson was started from.
     fn lesson_exit(&self) -> NeothesiaEvent {
-        if self.lesson.as_ref().is_some_and(|l| l.play.is_drill()) {
-            NeothesiaEvent::ShowSongLibrary(None)
-        } else {
-            NeothesiaEvent::ShowCourses
-        }
+        NeothesiaEvent::Back
     }
 
     fn save_run(&mut self, ctx: &mut MacroquadContext) {
@@ -1911,11 +1527,7 @@ impl PlyPlayingScene {
         let btn_size = 40.0;
 
         if mx >= btn_x && mx <= btn_x + btn_size && my >= btn_y && my <= btn_y + btn_size {
-            let entry = song_entry_from_song(&self.song);
-            Some(NeothesiaEvent::ShowSongSelected {
-                song: self.song.clone(),
-                entry,
-            })
+            Some(NeothesiaEvent::Back)
         } else {
             None
         }
@@ -1932,11 +1544,7 @@ impl PlyPlayingScene {
 
         // ── Back button ──
         if mx >= 0.0 && mx <= btn_size && my >= 0.0 && my <= btn_size {
-            let entry = song_entry_from_song(&self.song);
-            return Some(NeothesiaEvent::ShowSongSelected {
-                song: self.song.clone(),
-                entry,
-            });
+            return Some(NeothesiaEvent::Back);
         }
 
         // ── Speed controls ──
@@ -2086,12 +1694,7 @@ impl PlyPlayingScene {
                 return Some(self.lesson_exit());
             }
             self.paused = true;
-            ctx.resume_playback_time = Some(self.playback_time);
-            let entry = song_entry_from_song(&self.song);
-            return Some(NeothesiaEvent::ShowSongSelected {
-                song: self.song.clone(),
-                entry,
-            });
+            return Some(NeothesiaEvent::Back);
         }
         if is_key_pressed(KeyCode::Space) {
             self.paused = !self.paused;
@@ -2115,7 +1718,6 @@ impl PlyPlayingScene {
                     return Some(self.lesson_exit());
                 }
                 self.paused = true;
-                ctx.resume_playback_time = Some(self.playback_time);
                 return Some(event);
             }
         }
@@ -2508,12 +2110,7 @@ impl PlyFreeplayScene {
             preset_cache,
             selected,
             audio_gain,
-            header: {
-                let mut h = Header::new();
-                h.set_active_nav(NavItem::FreePlay);
-                h.show_back_button = true;
-                h
-            },
+            header: Header::for_page(NavItem::FreePlay),
             pending_nav_event: None,
             active_secs: 0.0,
             sidebar_prev_hover: false,
@@ -2784,15 +2381,7 @@ impl PlyFreeplayScene {
         let mouse_just_pressed = is_mouse_button_pressed(MouseButton::Left);
 
         if is_key_pressed(KeyCode::Escape) {
-            if let Some(ref song) = self.song {
-                let entry = song_entry_from_song(song);
-                return Some(NeothesiaEvent::ShowSongSelected {
-                    song: song.clone(),
-                    entry,
-                });
-            } else {
-                return Some(NeothesiaEvent::ShowSongLibrary(None));
-            }
+            return Some(NeothesiaEvent::Back);
         }
 
         if mouse_just_pressed {
@@ -2895,6 +2484,10 @@ impl PlyFreeplayScene {
 }
 
 impl PlyScene for PlyFreeplayScene {
+    fn route(&self) -> Option<crate::nav::Route> {
+        Some(crate::nav::Route::FreePlay(self.song.clone().map(Box::new)))
+    }
+
     fn handle_midi_event(&mut self, _channel: u8, message: &midi_file::midly::MidiMessage) {
         self.on_midi(message);
     }
@@ -2932,32 +2525,8 @@ impl PlyScene for PlyFreeplayScene {
             .set_position_and_size(kb_x, kb_y, kb_w, kb_h);
         self.piano_keyboard.render();
         self.render_freeplay_sidebar(mx, my, mouse_pressed);
-        let header_nav = self.header.render(mx, my, mouse_pressed);
-        if let Some(nav) = header_nav {
-            match nav {
-                NavItem::Back => {
-                    if let Some(ref song) = self.song {
-                        let entry = song_entry_from_song(song);
-                        self.pending_nav_event = Some(NeothesiaEvent::ShowSongSelected {
-                            song: song.clone(),
-                            entry,
-                        });
-                    } else {
-                        self.pending_nav_event = Some(NeothesiaEvent::ShowSongLibrary(None));
-                    }
-                }
-                NavItem::Library => {
-                    self.pending_nav_event =
-                        Some(NeothesiaEvent::ShowSongLibrary(self.song.clone()));
-                }
-                NavItem::FreePlay => {}
-                NavItem::Settings => {
-                    self.pending_nav_event = Some(NeothesiaEvent::ShowSettings);
-                }
-                NavItem::Practice | NavItem::Courses | NavItem::Profile => {
-                    self.pending_nav_event = nav.app_event();
-                }
-            }
+        if let Some(event) = self.header.render_nav(mx, my, mouse_pressed, self.song.clone()) {
+            self.pending_nav_event = Some(event);
         }
     }
 }
@@ -2988,6 +2557,7 @@ pub struct PlyScoreScene {
     progress_notes: Vec<String>,
     /// Level, XP into the level, level cost.
     level_bar: Option<(u32, u32, u32)>,
+    header: Header,
 }
 
 impl PlyScoreScene {
@@ -3001,8 +2571,12 @@ impl PlyScoreScene {
             xp_lines: Vec::new(),
             progress_notes: Vec::new(),
             level_bar: None,
+            header: Header::with_back(NavItem::Library),
         }
     }
+
+    /// Top of the score content, below the shared header.
+    const TOP: f32 = 124.0;
 
     /// Show what progression awarded for the run that just ended.
     pub fn set_progress(
@@ -3091,6 +2665,7 @@ impl PlyScoreScene {
             xp_lines: Vec::new(),
             progress_notes: Vec::new(),
             level_bar: None,
+            header: Header::with_back(NavItem::Library),
             score_data: crate::scoring_data::ScoreData {
                 total_notes: result.total_notes as usize,
                 correct_notes: (result.total_notes - result.miss_count) as usize,
@@ -3196,8 +2771,11 @@ impl PlyScene for PlyScoreScene {
         }
 
         // Keyboard shortcuts
-        if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Enter) {
-            return Some(NeothesiaEvent::MainMenu(None));
+        if is_key_pressed(KeyCode::Escape) {
+            return Some(NeothesiaEvent::Back);
+        }
+        if is_key_pressed(KeyCode::Enter) {
+            return Some(NeothesiaEvent::ShowSongLibrary(None));
         }
 
         if is_key_pressed(KeyCode::R) {
@@ -3218,7 +2796,7 @@ impl PlyScene for PlyScoreScene {
             let right_col_w = content_w * 0.25;
             let right_x = content_x + content_w * 0.35 + 16.0 + content_w * 0.40 + 16.0;
 
-            let main_y = 60.0 + 140.0; // header_y + 140.0
+            let main_y = Self::TOP + 140.0; // header_y + 140.0
             let timeline_h = 200.0;
             let btn_y = main_y + timeline_h + 16.0;
             let btn_h = 48.0;
@@ -3235,7 +2813,7 @@ impl PlyScene for PlyScoreScene {
             // NEXT SONG button
             let next_y = btn_y + btn_h + btn_gap;
             if Self::is_mouse_in_rect(right_x, next_y, right_col_w, btn_h) {
-                return Some(NeothesiaEvent::MainMenu(None));
+                return Some(NeothesiaEvent::ShowSongLibrary(None));
             }
 
             // VIEW REPLAY button (same as PLAY AGAIN)
@@ -3282,7 +2860,7 @@ impl PlyScene for PlyScoreScene {
         let content_x = (screen_w - content_w) / 2.0;
 
         // Header section
-        let header_y = 60.0;
+        let header_y = Self::TOP;
 
         // "PERFORMANCE COMPLETE" label (Space Grotesk - headline)
         self.draw_body(
@@ -3821,11 +3399,18 @@ impl PlyScene for PlyScoreScene {
 
         // Keyboard hints
         self.draw_body(
-            "ENTER: Main Menu | R: Replay | ESC: Main Menu",
+            "ENTER: Library | R: Replay | ESC: Back",
             screen_w / 2.0 - 150.0,
             screen_h - 15.0,
             10.0,
             on_surface_var,
         );
+
+        let (mx, my) = vmouse();
+        if let Some(event) =
+            self.header.render_nav(mx, my, is_mouse_button_pressed(MouseButton::Left), None)
+        {
+            self.pending = Some(event);
+        }
     }
 }

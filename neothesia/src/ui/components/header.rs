@@ -17,13 +17,17 @@ pub enum NavItem {
 }
 
 impl NavItem {
-    /// Screens every header can open the same way, whatever page it sits on.
-    pub fn app_event(self) -> Option<crate::NeothesiaEvent> {
+    /// What a header click opens. `song` goes along to Free Play when it is opened from a song.
+    pub fn event(self, song: Option<crate::Song>) -> crate::NeothesiaEvent {
+        use crate::NeothesiaEvent as E;
         match self {
-            NavItem::Courses => Some(crate::NeothesiaEvent::ShowCourses),
-            NavItem::Practice => Some(crate::NeothesiaEvent::StartPractice),
-            NavItem::Profile => Some(crate::NeothesiaEvent::ShowProfile),
-            _ => None,
+            NavItem::Back => E::Back,
+            NavItem::Library => E::ShowSongLibrary(None),
+            NavItem::FreePlay => E::FreePlay(song),
+            NavItem::Practice => E::StartPractice,
+            NavItem::Courses => E::ShowCourses,
+            NavItem::Profile => E::ShowProfile,
+            NavItem::Settings => E::ShowSettings,
         }
     }
 
@@ -43,15 +47,21 @@ impl NavItem {
 #[cfg(test)]
 mod nav_tests {
     use super::*;
+    use crate::NeothesiaEvent as E;
 
     #[test]
-    fn header_offers_courses_practice_and_profile() {
+    fn every_header_item_opens_its_page() {
         let items: Vec<NavItem> = NavItem::header_items().iter().map(|(n, _)| *n).collect();
         for n in [NavItem::Courses, NavItem::Practice, NavItem::Profile] {
             assert!(items.contains(&n), "{n:?} missing from header");
-            assert!(n.app_event().is_some(), "{n:?} opens nothing");
         }
-        assert!(NavItem::Library.app_event().is_none());
+        assert!(matches!(NavItem::Back.event(None), E::Back));
+        assert!(matches!(NavItem::Library.event(None), E::ShowSongLibrary(None)));
+        assert!(matches!(NavItem::Courses.event(None), E::ShowCourses));
+        assert!(matches!(NavItem::Practice.event(None), E::StartPractice));
+        assert!(matches!(NavItem::Profile.event(None), E::ShowProfile));
+        assert!(matches!(NavItem::Settings.event(None), E::ShowSettings));
+        assert!(matches!(NavItem::FreePlay.event(None), E::FreePlay(None)));
     }
 }
 
@@ -70,8 +80,29 @@ impl Header {
         }
     }
 
-    pub fn set_active_nav(&mut self, nav: NavItem) {
-        self.active_nav = nav;
+    /// Header for a page: `active` is highlighted; every page but the Library has Back.
+    pub fn for_page(active: NavItem) -> Self {
+        Self {
+            active_nav: active,
+            show_back_button: active != NavItem::Library,
+            ..Self::new()
+        }
+    }
+
+    /// Draw the header and turn a click into the event to send.
+    /// Header with the back button, for pages reached from a tab (a song, a score).
+    pub fn with_back(active: NavItem) -> Self {
+        Self { show_back_button: true, ..Self::for_page(active) }
+    }
+
+    pub fn render_nav(
+        &mut self,
+        mx: f32,
+        my: f32,
+        mouse_pressed: bool,
+        song: Option<crate::Song>,
+    ) -> Option<crate::NeothesiaEvent> {
+        self.render(mx, my, mouse_pressed).map(|nav| nav.event(song))
     }
 
     pub fn render(&mut self, mx: f32, my: f32, mouse_pressed: bool) -> Option<NavItem> {
@@ -220,6 +251,9 @@ impl Header {
 
         let (avatar_r, avatar_g, avatar_b) = colors::to_normalized(colors::PRIMARY);
         let avatar_alpha = if is_avatar_hovered { 0.2 } else { 0.0 };
+        if is_avatar_hovered && mouse_pressed && self.active_nav != NavItem::Profile {
+            clicked_nav = Some(NavItem::Profile);
+        }
         draw_circle(
             avatar_x + avatar_size / 2.0,
             avatar_y + avatar_size / 2.0,

@@ -36,7 +36,7 @@ impl SongSelectedPage {
     pub fn new(song: SongEntry) -> Self {
         let content_x = 256.0 + spacing::XL;
         Self {
-            header: Header::new(),
+            header: Header::with_back(NavItem::Library),
             sidebar: Sidebar::new(),
             song: Some(song),
             mode_selector: ModeSelector::new(content_x, 64.0 + 360.0 + spacing::LG + 56.0),
@@ -131,7 +131,7 @@ impl SongSelectedPage {
         };
 
         ply_fonts::draw_body(
-            "← Back to Library",
+            "← Back",
             back_x,
             back_y,
             12.0,
@@ -473,24 +473,15 @@ impl SongSelectedPage {
         }
 
         if let Some(nav) = header_nav {
-            match nav {
-                NavItem::Back => return SongSelectedInteraction::NavigateBack,
-                NavItem::Library => return SongSelectedInteraction::NavigateBack,
-                NavItem::FreePlay => return SongSelectedInteraction::NavigateToFreePlay,
-                NavItem::Practice | NavItem::Courses | NavItem::Profile => {
-                    if let Some(ev) = nav.app_event() {
-                        return SongSelectedInteraction::Navigate(ev);
-                    }
-                }
-                NavItem::Settings => return SongSelectedInteraction::NavigateToSettings,
-            }
+            return match nav {
+                NavItem::Back => SongSelectedInteraction::NavigateBack,
+                NavItem::FreePlay => SongSelectedInteraction::NavigateToFreePlay,
+                other => SongSelectedInteraction::Navigate(other.event(None)),
+            };
         }
 
-        if let Some(section) = sidebar_section {
-            match section {
-                SidebarSection::MidiLibrary => return SongSelectedInteraction::NavigateBack,
-                _ => {}
-            }
+        if sidebar_section == Some(SidebarSection::MidiLibrary) {
+            return SongSelectedInteraction::Navigate(crate::NeothesiaEvent::ShowSongLibrary(None));
         }
 
         SongSelectedInteraction::None
@@ -501,8 +492,7 @@ pub enum SongSelectedInteraction {
     None,
     NavigateBack,
     NavigateToFreePlay,
-    NavigateToSettings,
-    /// Open another top-level screen (Courses, Today's practice, Profile).
+    /// Open another page from the header or sidebar.
     Navigate(crate::NeothesiaEvent),
     ModeSelected(PlayMode),
     StartSession { config: SessionConfig },
