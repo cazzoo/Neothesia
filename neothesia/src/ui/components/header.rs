@@ -9,8 +9,50 @@ pub enum NavItem {
     Back,
     Library,
     FreePlay,
+    /// Today's practice.
     Practice,
+    Courses,
+    Profile,
     Settings,
+}
+
+impl NavItem {
+    /// Screens every header can open the same way, whatever page it sits on.
+    pub fn app_event(self) -> Option<crate::NeothesiaEvent> {
+        match self {
+            NavItem::Courses => Some(crate::NeothesiaEvent::ShowCourses),
+            NavItem::Practice => Some(crate::NeothesiaEvent::StartPractice),
+            NavItem::Profile => Some(crate::NeothesiaEvent::ShowProfile),
+            _ => None,
+        }
+    }
+
+    /// Items shown in the header, in order.
+    pub fn header_items() -> [(NavItem, &'static str); 6] {
+        [
+            (NavItem::Library, "Library"),
+            (NavItem::Courses, "Courses"),
+            (NavItem::Practice, "Today's practice"),
+            (NavItem::FreePlay, "Free Play"),
+            (NavItem::Profile, "Profile"),
+            (NavItem::Settings, "Settings"),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod nav_tests {
+    use super::*;
+
+    #[test]
+    fn header_offers_courses_practice_and_profile() {
+        let items: Vec<NavItem> = NavItem::header_items().iter().map(|(n, _)| *n).collect();
+        for n in [NavItem::Courses, NavItem::Practice, NavItem::Profile] {
+            assert!(items.contains(&n), "{n:?} missing from header");
+            assert!(n.app_event().is_some(), "{n:?} opens nothing");
+        }
+        assert!(NavItem::Library.app_event().is_none());
+    }
 }
 
 pub struct Header {
@@ -99,11 +141,7 @@ impl Header {
 
         let nav_x = logo_x + 280.0;
         let nav_y = self.height / 2.0 + 6.0;
-        let nav_items = [
-            (NavItem::Library, "Library"),
-            (NavItem::FreePlay, "🎹 Free Play"),
-            (NavItem::Settings, "Settings"),
-        ];
+        let nav_items = NavItem::header_items();
 
         let mut current_x = nav_x;
         for (nav, label) in nav_items.iter() {

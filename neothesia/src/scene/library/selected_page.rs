@@ -477,7 +477,11 @@ impl SongSelectedPage {
                 NavItem::Back => return SongSelectedInteraction::NavigateBack,
                 NavItem::Library => return SongSelectedInteraction::NavigateBack,
                 NavItem::FreePlay => return SongSelectedInteraction::NavigateToFreePlay,
-                NavItem::Practice => {}
+                NavItem::Practice | NavItem::Courses | NavItem::Profile => {
+                    if let Some(ev) = nav.app_event() {
+                        return SongSelectedInteraction::Navigate(ev);
+                    }
+                }
                 NavItem::Settings => return SongSelectedInteraction::NavigateToSettings,
             }
         }
@@ -498,6 +502,8 @@ pub enum SongSelectedInteraction {
     NavigateBack,
     NavigateToFreePlay,
     NavigateToSettings,
+    /// Open another top-level screen (Courses, Today's practice, Profile).
+    Navigate(crate::NeothesiaEvent),
     ModeSelected(PlayMode),
     StartSession { config: SessionConfig },
 }

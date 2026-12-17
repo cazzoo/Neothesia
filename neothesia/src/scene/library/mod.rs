@@ -84,8 +84,8 @@ impl PlyScene for PlySongLibraryScene {
             SongLibraryInteraction::NavigateToFreePlay => {
                 self.pending_event = Some(NeothesiaEvent::FreePlay(self.song.take()));
             }
-            SongLibraryInteraction::NavigateToPractice => {
-                self.pending_event = Some(NeothesiaEvent::FreePlay(self.song.take()));
+            SongLibraryInteraction::Navigate(ev) => {
+                self.pending_event = Some(ev);
             }
             SongLibraryInteraction::NavigateToSettings => {
                 self.pending_event = Some(NeothesiaEvent::ShowSettings);
@@ -172,6 +172,9 @@ impl PlyScene for PlySongSelectedScene {
                 }
                 SongSelectedInteraction::NavigateToSettings => {
                     self.pending_event = Some(NeothesiaEvent::ShowSettings);
+                }
+                SongSelectedInteraction::Navigate(ev) => {
+                    self.pending_event = Some(ev);
                 }
                 SongSelectedInteraction::ModeSelected(mode) => {
                     log::info!("Mode selected: {:?}", mode);

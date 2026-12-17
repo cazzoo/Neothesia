@@ -535,8 +535,8 @@ impl PlyScene for PlySettingsScene {
                 NavItem::FreePlay => {
                     self.pending_nav_event = Some(NeothesiaEvent::FreePlay(None));
                 }
-                NavItem::Practice => {
-                    self.pending_nav_event = Some(NeothesiaEvent::ResumeFromSettings);
+                NavItem::Practice | NavItem::Courses | NavItem::Profile => {
+                    self.pending_nav_event = nav.app_event();
                 }
                 NavItem::Settings => {}
             }

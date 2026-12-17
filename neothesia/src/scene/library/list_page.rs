@@ -504,7 +504,9 @@ impl SongLibraryPage {
                 NavItem::Back => {}
                 NavItem::Library => {}
                 NavItem::FreePlay => nav_event = Some(SongLibraryInteraction::NavigateToFreePlay),
-                NavItem::Practice => nav_event = Some(SongLibraryInteraction::NavigateToPractice),
+                NavItem::Practice | NavItem::Courses | NavItem::Profile => {
+                    nav_event = nav.app_event().map(SongLibraryInteraction::Navigate)
+                }
                 NavItem::Settings => nav_event = Some(SongLibraryInteraction::NavigateToSettings),
             }
         }
@@ -561,6 +563,7 @@ pub enum SongLibraryInteraction {
     None,
     SelectSong(SongEntry),
     NavigateToFreePlay,
-    NavigateToPractice,
+    /// Open another top-level screen (Courses, Today's practice, Profile).
+    Navigate(crate::NeothesiaEvent),
     NavigateToSettings,
 }

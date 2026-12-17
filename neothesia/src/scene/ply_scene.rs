@@ -2862,7 +2862,9 @@ impl PlyFreeplayScene {
         None
     }
 
-    fn handle_midi_event(&mut self, _channel: u8, message: &midi_file::midly::MidiMessage) {
+    /// Shows the player's keys on the on-screen keyboard. Called by the `PlyScene`
+    /// impl below; it must stay wired there or Free Play ignores the keyboard.
+    fn on_midi(&mut self, message: &midi_file::midly::MidiMessage) {
         use midi_file::midly::MidiMessage;
         log::debug!("[SCENE-MIDI] FreeplayScene got: {:?}", message);
         match message {
@@ -2887,6 +2889,10 @@ impl PlyFreeplayScene {
 }
 
 impl PlyScene for PlyFreeplayScene {
+    fn handle_midi_event(&mut self, _channel: u8, message: &midi_file::midly::MidiMessage) {
+        self.on_midi(message);
+    }
+
     fn update(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent> {
         self.active_secs += delta.as_secs_f32().min(0.5);
         let event = self.update_inner(ctx, delta);
@@ -2942,7 +2948,9 @@ impl PlyScene for PlyFreeplayScene {
                 NavItem::Settings => {
                     self.pending_nav_event = Some(NeothesiaEvent::ShowSettings);
                 }
-                NavItem::Practice => {}
+                NavItem::Practice | NavItem::Courses | NavItem::Profile => {
+                    self.pending_nav_event = nav.app_event();
+                }
             }
         }
     }
