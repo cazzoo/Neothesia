@@ -89,7 +89,20 @@ struct Frame {
     screen: Rect,
     transform: Transform,
     virtual_on: bool,
+    /// Shapes outside this rectangle (egui points) are cut off.
+    clip: Rect,
+    /// Shapes drawn since the clip last changed.
     shapes: Vec<Shape>,
+}
+
+impl Frame {
+    /// Hand the pending shapes to egui with the current clip, keeping draw order.
+    fn flush(&mut self) {
+        if !self.shapes.is_empty() {
+            let shapes = std::mem::take(&mut self.shapes);
+            self.painter.with_clip_rect(self.clip).extend(shapes);
+        }
+    }
 }
 
 thread_local! {
@@ -115,6 +128,7 @@ pub fn begin_frame(ctx: &egui::Context) {
             screen,
             transform: Transform::letterbox(screen),
             virtual_on: false,
+            clip: screen,
             shapes: Vec::with_capacity(f.as_ref().map_or(1024, |f| f.shapes.capacity())),
         })
     });
@@ -124,9 +138,30 @@ pub fn begin_frame(ctx: &egui::Context) {
 pub fn end_frame() {
     FRAME.with_borrow_mut(|f| {
         if let Some(frame) = f.as_mut() {
-            let shapes = std::mem::take(&mut frame.shapes);
-            frame.painter.extend(shapes);
+            frame.flush();
         }
+    });
+}
+
+/// Cut off everything drawn from now on outside this rectangle (in the current
+/// camera's coordinates), until [`clear_clip`].
+pub fn set_clip(x: f32, y: f32, w: f32, h: f32) {
+    with_frame(|f| {
+        f.flush();
+        let t = if f.virtual_on {
+            f.transform
+        } else {
+            Transform::IDENTITY
+        };
+        f.clip = rect(&t, x, y, w.max(0.0), h.max(0.0)).intersect(f.screen);
+    });
+}
+
+/// Stop clipping.
+pub fn clear_clip() {
+    with_frame(|f| {
+        f.flush();
+        f.clip = f.screen;
     });
 }
 
@@ -284,6 +319,36 @@ mod tests {
         let p = t.apply(1920.0, 1080.0);
         assert_eq!(p, pos2(960.0, 810.0));
         assert_eq!(t.invert(p), (1920.0, 1080.0));
+    }
+
+    #[test]
+    fn clipping_applies_to_shapes_drawn_inside_it_only() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, evec2(960.0, 540.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            begin_frame(ui.ctx());
+            set_virtual_camera();
+            draw_rectangle(0.0, 0.0, 100.0, 100.0, WHITE);
+            set_clip(0.0, 200.0, 1920.0, 400.0);
+            draw_rectangle(0.0, 0.0, 100.0, 1000.0, WHITE);
+            clear_clip();
+            draw_rectangle(0.0, 0.0, 50.0, 50.0, WHITE);
+            end_frame();
+        });
+        out.textures_delta.clear();
+        let clips: Vec<Rect> = out
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.shape, Shape::Rect(_)))
+            .map(|s| s.clip_rect)
+            .collect();
+        let screen = Rect::from_min_size(Pos2::ZERO, evec2(960.0, 540.0));
+        // Virtual 1920×1080 at half size: the clip is y 100..300 in points.
+        let clipped = Rect::from_min_max(pos2(0.0, 100.0), pos2(960.0, 300.0));
+        assert_eq!(clips, vec![screen, clipped, screen]);
     }
 
     #[test]

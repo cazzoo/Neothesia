@@ -466,12 +466,16 @@ impl SongLibraryPage {
 
         let layout = self.layout();
         let stats = self.compute_stats();
-        let content_top = layout.cards_y;
-        let content_bottom = vh() - layout.footer_h;
+        let (content_top, content_bottom) = self.grid_area();
 
         let mut clicked_song = None;
         self.hovered_song_index = None;
 
+        // The grid scrolls inside its own area: cards slide under the panels above
+        // and the footer below, and can only be hovered or clicked where visible.
+        crate::gfx::set_clip(0.0, content_top, vw(), content_bottom - content_top);
+        let in_grid = my >= content_top && my < content_bottom;
+        let (hx, hy) = if in_grid { (mx, my) } else { (-1.0, -1.0) };
         for (idx, card) in self.song_cards.iter_mut().enumerate() {
             let adjusted_y = card.y - self.scroll_offset;
 
@@ -481,7 +485,7 @@ impl SongLibraryPage {
 
             let original_y = card.y;
             card.y = adjusted_y;
-            let is_hovered = card.render(mx, my);
+            let is_hovered = card.render(hx, hy);
             card.y = original_y;
 
             if is_hovered {
@@ -492,6 +496,7 @@ impl SongLibraryPage {
                 }
             }
         }
+        crate::gfx::clear_clip();
 
         self.render_footer();
         self.render_header_section(&stats);
@@ -513,8 +518,7 @@ impl SongLibraryPage {
             && !self.sidebar.contains_point(mx, my)
             && !self.header.contains_point(mx, my)
         {
-            self.scroll_offset = (self.scroll_offset - mouse_wheel.1 * 30.0).max(0.0);
-            self.rebuild_cards();
+            self.handle_scroll(mouse_wheel.1);
         }
 
         if let Some(ev) = nav_event {
@@ -531,9 +535,29 @@ impl SongLibraryPage {
     }
 
     pub fn handle_scroll(&mut self, delta: f32) {
-        self.scroll_offset = (self.scroll_offset - delta * 30.0).max(0.0);
+        self.scroll_offset = (self.scroll_offset - delta * 30.0).clamp(0.0, self.max_scroll());
         self.rebuild_cards();
     }
+
+    /// Top and bottom of the area the song grid scrolls in: from below the
+    /// "current progress" panels to the footer.
+    fn grid_area(&self) -> (f32, f32) {
+        let layout = self.layout();
+        (layout.bento_y + layout.bento_h + spacing::MD, vh() - layout.footer_h)
+    }
+
+    /// How far the grid can scroll: until its last row is in view.
+    fn max_scroll(&self) -> f32 {
+        let (top, bottom) = self.grid_area();
+        let last = self.song_cards.iter().map(|c| c.y + c.height).fold(top, f32::max);
+        max_scroll(last, bottom)
+    }
+}
+
+/// How far to scroll so content ending at `content_bottom` (plus a margin) ends
+/// at `view_bottom`; zero when it already fits.
+fn max_scroll(content_bottom: f32, view_bottom: f32) -> f32 {
+    (content_bottom + spacing::XL - view_bottom).max(0.0)
 }
 
 fn format_relative_time(dt: chrono::DateTime<chrono::Utc>) -> String {
@@ -556,4 +580,17 @@ pub enum SongLibraryInteraction {
     SelectSong(SongEntry),
     /// Open another page from the header.
     Navigate(crate::NeothesiaEvent),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrolling_stops_at_the_last_row() {
+        // Fits: no scrolling.
+        assert_eq!(max_scroll(500.0, 1000.0), 0.0);
+        // Ends 600 below the view: scroll until it (and the margin) is in view.
+        assert_eq!(max_scroll(1600.0, 1000.0), 600.0 + spacing::XL);
+    }
 }
