@@ -68,6 +68,12 @@ pub trait PlyScene {
 
     /// Called when the background library scan has finished
     fn on_library_updated(&mut self, _ctx: &mut MacroquadContext) {}
+
+    /// Short type name, for frame-time logs.
+    fn debug_name(&self) -> &'static str {
+        let full = std::any::type_name::<Self>();
+        full.rsplit("::").next().unwrap_or(full)
+    }
 }
 
 /// PLY Menu Scene

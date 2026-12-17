@@ -374,6 +374,9 @@ pub async fn main() {
     let mut app = MacroquadNeothesia::new();
     let mut last_frame_time = std::time::Instant::now();
     let mut frame_count: u32 = 0;
+    let mut stats = crate::frame_stats::FrameStats::default();
+    let log_every = crate::frame_stats::log_interval_from_env();
+    let mut last_log = get_time();
 
     loop {
         let delta = last_frame_time.elapsed();
@@ -401,13 +404,35 @@ pub async fn main() {
             break;
         }
 
-        // Update
+        if is_key_pressed(KeyCode::F3) {
+            stats.visible = !stats.visible;
+        }
+
+        let t0 = std::time::Instant::now();
         app.update(delta);
-
-        // Render
+        let t1 = std::time::Instant::now();
         app.render();
+        stats.draw();
+        let t2 = std::time::Instant::now();
+        stats.push(crate::frame_stats::Frame {
+            total: delta,
+            update: t1 - t0,
+            render: t2 - t1,
+        });
 
-        // Request next frame
+        if let Some(every) = log_every
+            && get_time() - last_log >= every
+        {
+            last_log = get_time();
+            eprintln!(
+                "[FRAME] t={:.0}s scene={} {} rss={}MB",
+                last_log,
+                app.current_scene.debug_name(),
+                stats.label(),
+                crate::frame_stats::rss_mb().map_or("?".into(), |m| format!("{m:.0}"))
+            );
+        }
+
         next_frame().await;
     }
 
