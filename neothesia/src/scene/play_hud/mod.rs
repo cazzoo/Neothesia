@@ -141,7 +141,9 @@ impl Hud {
         let moved = self.last_pointer.is_some_and(|(x, y)| (x - p.x).abs() + (y - p.y).abs() > 1.0);
         self.last_pointer = Some((p.x, p.y));
         let force_full = view.paused || view.playback_time < 0.0 || view.modal != Modal::None;
-        self.fade.update(dt, moved || p.down, force_full);
+        // A shortcut also wakes it, so a keyboard-only player sees what the key changed.
+        let key_used = SHORTCUT_KEYS.iter().any(|k| is_key_pressed(*k));
+        self.fade.update(dt, moved || p.down || key_used, force_full);
 
         // Tooltip hover.
         self.hover = match (control_at(&layout, p.x, p.y), self.hover) {

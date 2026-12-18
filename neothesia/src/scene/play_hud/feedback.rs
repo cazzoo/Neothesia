@@ -51,6 +51,7 @@ impl Feedback {
         self.labels.push_back(Label { quality, anchor, age: 0.0 });
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.labels.len()
     }

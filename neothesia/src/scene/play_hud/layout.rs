@@ -27,6 +27,7 @@ impl Rect {
         x >= self.x && x <= self.right() && y >= self.y && y <= self.bottom()
     }
 
+    #[cfg(test)]
     pub fn inset(&self, d: f32) -> Rect {
         Rect::new(self.x + d, self.y + d, self.w - 2.0 * d, self.h - 2.0 * d)
     }
@@ -36,6 +37,7 @@ impl Rect {
     }
 
     /// Strict overlap: rectangles that only touch do not intersect.
+    #[cfg(test)]
     pub fn intersects(&self, o: &Rect) -> bool {
         self.x < o.right() && o.x < self.right() && self.y < o.bottom() && o.y < self.bottom()
     }

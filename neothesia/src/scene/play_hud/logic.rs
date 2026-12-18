@@ -7,9 +7,7 @@ use crate::gfx::KeyCode;
 
 pub const SPEED_MIN: f32 = 0.25;
 pub const SPEED_MAX: f32 = 2.0;
-pub const SPEED_STEP: f32 = 0.05;
 pub const GAIN_MAX: f32 = 2.0;
-pub const GAIN_STEP: f32 = 0.05;
 /// Seconds without pointer movement before the HUD starts to dim.
 pub const FADE_IDLE_SECS: f32 = 3.0;
 /// Opacity the dimmed HUD settles at.
@@ -19,7 +17,7 @@ pub const FADE_IN_SECS: f32 = 0.25;
 /// How long a hit label lives.
 pub const LABEL_LIFE_SECS: f32 = 0.9;
 
-/// Whole steps (of [`SPEED_STEP`] / [`GAIN_STEP`]) in one unit. Working in whole steps
+/// Whole steps (5 % each) in one unit. Working in whole steps
 /// keeps repeated +/- exact: 17 steps is 0.85, never 0.8500001.
 const STEPS_PER_UNIT: f32 = 20.0;
 

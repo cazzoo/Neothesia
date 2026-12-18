@@ -69,7 +69,6 @@ pub enum Icon {
     Muted,
     Gear,
     Close,
-    Lock,
     Restart,
     Leave,
 }
@@ -141,10 +140,6 @@ pub fn draw_icon(icon: Icon, r: Rect, color: Color) {
         Icon::Close => {
             draw_line(cx - 7.0 * u, cy - 7.0 * u, cx + 7.0 * u, cy + 7.0 * u, t, color);
             draw_line(cx + 7.0 * u, cy - 7.0 * u, cx - 7.0 * u, cy + 7.0 * u, t, color);
-        }
-        Icon::Lock => {
-            draw_rounded_rectangle(cx - 8.0 * u, cy - 2.0 * u, 16.0 * u, 12.0 * u, 2.0 * u, color);
-            draw_rounded_rectangle_lines(cx - 5.0 * u, cy - 10.0 * u, 10.0 * u, 12.0 * u, 5.0 * u, 2.0 * u, color);
         }
         Icon::Restart => {
             draw_circle_lines(cx, cy, 9.0 * u, 2.5 * u, color);
@@ -257,7 +252,6 @@ mod tests {
             Icon::Muted,
             Icon::Gear,
             Icon::Close,
-            Icon::Lock,
             Icon::Restart,
             Icon::Leave,
         ];
