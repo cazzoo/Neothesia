@@ -1,0 +1,13 @@
+[package]
+name = "course-model"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+midi-file.workspace = true
+midly.workspace = true
+ron.workspace = true
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"

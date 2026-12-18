@@ -531,6 +531,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "course-model"
+version = "0.1.0"
+dependencies = [
+ "midi-file",
+ "midly",
+ "ron",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
 name = "cpal"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1920,6 +1931,7 @@ version = "0.4.0"
 dependencies = [
  "bytes",
  "chrono",
+ "course-model",
  "cpal",
  "devices",
  "dirs",

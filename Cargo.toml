@@ -8,6 +8,7 @@ members = [
   "midi-io",
   "devices",
   "lumi",
+  "course-model",
 ]
 
 default-members = ["neothesia"]
@@ -25,6 +26,7 @@ midi-io = { path = "./midi-io" }
 devices = { path = "./devices" }
 lumi = { path = "./lumi" }
 piano-layout = { path = "./piano-layout" }
+course-model = { path = "./course-model" }
 
 anyhow = "1"
 thiserror = "2.0"

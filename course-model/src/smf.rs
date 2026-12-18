@@ -5,6 +5,8 @@ use midly::{
     num::{u4, u7, u15, u24, u28},
 };
 
+use midi_file::{MidiNote, MidiTrack};
+
 const TICKS_PER_QUARTER: u16 = 480;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,40 +123,37 @@ pub fn render_smf(notes: &[LessonNote], bpm: f32, beats_per_bar: u8) -> Vec<u8> 
     out
 }
 
-pub fn lesson_song(
-    name: &str,
-    notes: &[LessonNote],
-    bpm: f32,
-    beats_per_bar: u8,
-) -> Result<crate::Song, String> {
-    let data = render_smf(notes, bpm, beats_per_bar);
-    let file = midi_file::MidiFile::from_bytes(name, &data)?;
-    Ok(crate::Song::new(file))
+/// Track ids (right, left) when the song has exactly two parts with notes; the part with the
+/// higher average pitch is the right hand.
+pub fn two_part_map(tracks: &[MidiTrack]) -> Option<(usize, usize)> {
+    let parts: Vec<(usize, f32)> = tracks
+        .iter()
+        .filter(|t| !t.notes.is_empty())
+        .map(|t| {
+            let sum: f32 = t.notes.iter().map(|n| n.note as f32).sum();
+            (t.notes[0].track_id, sum / t.notes.len() as f32)
+        })
+        .collect();
+    match parts.as_slice() {
+        [a, b] if a.1 >= b.1 => Some((a.0, b.0)),
+        [a, b] => Some((b.0, a.0)),
+        _ => None,
+    }
+}
+
+/// Which hand plays `note`: by track when the song has two parts, else split at middle C.
+pub fn hand_for(note: &MidiNote, two_part_map: Option<(usize, usize)>) -> Hand {
+    match two_part_map {
+        Some((rh, _)) if note.track_id == rh => Hand::Right,
+        Some((_, lh)) if note.track_id == lh => Hand::Left,
+        _ if note.note >= 60 => Hand::Right,
+        _ => Hand::Left,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn n(hand: Hand, pitch: u8, start: f32, len: f32) -> LessonNote {
-        LessonNote {
-            hand,
-            pitch,
-            start_beats: start,
-            len_beats: len,
-            velocity: 80,
-        }
-    }
-
-    fn sample() -> Vec<LessonNote> {
-        vec![
-            n(Hand::Right, 60, 0.0, 1.0),
-            n(Hand::Right, 62, 1.0, 1.0),
-            n(Hand::Right, 64, 2.0, 2.0),
-            n(Hand::Left, 48, 0.0, 2.0),
-            n(Hand::Left, 55, 2.0, 2.0),
-        ]
-    }
 
     #[test]
     fn from_bytes_matches_new() {
@@ -166,33 +165,5 @@ mod tests {
         assert!(count(&a) > 0);
         assert_eq!(count(&a), count(&b));
         assert_eq!(a.name, b.name);
-    }
-
-    #[test]
-    fn render_roundtrip() {
-        let song = lesson_song("t", &sample(), 60.0, 4).unwrap();
-        let tracks = &song.file.tracks;
-        let rh = tracks.iter().find(|t| t.notes.iter().any(|x| x.channel == 0)).unwrap();
-        let lh = tracks.iter().find(|t| t.notes.iter().any(|x| x.channel == 1)).unwrap();
-        assert_eq!(rh.notes.len(), 3);
-        assert_eq!(lh.notes.len(), 2);
-        assert!(rh.notes.iter().all(|x| x.channel == 0));
-        assert!(lh.notes.iter().all(|x| x.channel == 1));
-        assert_eq!(rh.notes[0].start.as_secs_f32(), 0.0);
-        assert!((rh.notes[0].duration.as_secs_f32() - 1.0).abs() < 1e-3);
-        assert!((rh.notes[2].start.as_secs_f32() - 2.0).abs() < 1e-3);
-    }
-
-    #[test]
-    fn render_bpm_120_halves_times() {
-        let song = lesson_song("t", &sample(), 120.0, 4).unwrap();
-        let rh = song
-            .file
-            .tracks
-            .iter()
-            .find(|t| t.notes.iter().any(|x| x.channel == 0))
-            .unwrap();
-        assert!((rh.notes[0].duration.as_secs_f32() - 0.5).abs() < 1e-3);
-        assert!((rh.notes[1].start.as_secs_f32() - 0.5).abs() < 1e-3);
     }
 }

@@ -1,8 +1,8 @@
 //! Course file discovery and loading. A broken file never stops the others loading.
 
-use super::generate::lesson_notes;
-use super::model::{Course, Hands, Lesson, NoteSource};
-use super::smf::{Hand, LessonNote};
+use super::model::Course;
+#[cfg(test)]
+use course_model::parse_course;
 use std::path::{Path, PathBuf};
 
 /// Places the bundled courses may live, best first.
@@ -40,42 +40,9 @@ pub fn user_courses_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("neothesia").join("courses"))
 }
 
-/// A lesson must have notes, and notes for every hand it declares.
-fn check_notes(lesson: &Lesson, notes: &[LessonNote]) -> Result<(), String> {
-    if notes.is_empty() {
-        return Err(format!("lesson '{}' has no notes", lesson.id));
-    }
-    let has = |h: Hand| notes.iter().any(|n| n.hand == h);
-    let (need_right, need_left) = match lesson.hands {
-        Hands::Right => (true, false),
-        Hands::Left => (false, true),
-        Hands::Both => (true, true),
-    };
-    if (need_right && !has(Hand::Right)) || (need_left && !has(Hand::Left)) {
-        return Err(format!(
-            "lesson '{}' has no notes for its declared hands",
-            lesson.id
-        ));
-    }
-    Ok(())
-}
-
-fn parse_course(text: &str) -> Result<Course, String> {
-    let course: Course = ron::from_str(text).map_err(|e| e.to_string())?;
-    course.validate()?;
-    for lesson in course.lessons() {
-        if matches!(lesson.source, NoteSource::SongFile { .. }) {
-            continue;
-        }
-        let notes = lesson_notes(lesson).map_err(|e| format!("lesson '{}': {e}", lesson.id))?;
-        check_notes(lesson, &notes)?;
-    }
-    Ok(course)
-}
-
 fn load_file(path: &Path) -> Result<Course, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    parse_course(&text)
+    course_model::parse_course(&text)
 }
 
 /// Load every `*.ron` course in `dirs`. Broken files are skipped and logged.

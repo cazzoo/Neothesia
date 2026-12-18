@@ -122,7 +122,7 @@ impl LessonScene {
         song_path: &std::path::Path,
         section: &crate::coach::analysis::WeakSection,
     ) -> Option<Self> {
-        let lesson = crate::course::generate::drill_lesson(song_path, section);
+        let lesson = crate::course::drill_lesson(song_path, section);
         if let Err(e) = lesson_notes(&lesson) {
             log::error!("Cannot drill {song_path:?}: {e}");
             ctx.toast.show("This passage cannot be practiced".to_string());

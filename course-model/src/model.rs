@@ -62,6 +62,12 @@ pub enum NoteSource {
         start_bar: u32,
         end_bar: u32,
     },
+    /// A song from the community library, identified by its song id (sha256 hex).
+    CommunitySong {
+        id: String,
+        start_bar: u32,
+        end_bar: u32,
+    },
 }
 
 fn default_beats_per_bar() -> u8 {

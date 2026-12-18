@@ -1,6 +1,6 @@
 //! Melody notation: `<note>[+<note>...]/<value>[.]` tokens, `r/<value>` for rests.
 
-use super::smf::{Hand, LessonNote};
+use crate::smf::{Hand, LessonNote};
 
 /// Split `C4`, `F#3`, `Bb`, `G` into (pitch class, optional octave).
 pub fn split_note(s: &str) -> Result<(u8, Option<i32>), String> {

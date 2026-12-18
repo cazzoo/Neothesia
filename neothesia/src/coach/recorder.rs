@@ -217,33 +217,7 @@ pub fn build_run(
     rec.finish()
 }
 
-/// Track ids (right, left) when the song has exactly two parts with notes; the part with the
-/// higher average pitch is the right hand.
-pub fn two_part_map(tracks: &[MidiTrack]) -> Option<(usize, usize)> {
-    let parts: Vec<(usize, f32)> = tracks
-        .iter()
-        .filter(|t| !t.notes.is_empty())
-        .map(|t| {
-            let sum: f32 = t.notes.iter().map(|n| n.note as f32).sum();
-            (t.notes[0].track_id, sum / t.notes.len() as f32)
-        })
-        .collect();
-    match parts.as_slice() {
-        [a, b] if a.1 >= b.1 => Some((a.0, b.0)),
-        [a, b] => Some((b.0, a.0)),
-        _ => None,
-    }
-}
-
-/// Which hand plays `note`: by track when the song has two parts, else split at middle C.
-pub fn hand_for(note: &MidiNote, two_part_map: Option<(usize, usize)>) -> Hand {
-    match two_part_map {
-        Some((rh, _)) if note.track_id == rh => Hand::Right,
-        Some((_, lh)) if note.track_id == lh => Hand::Left,
-        _ if note.note >= 60 => Hand::Right,
-        _ => Hand::Left,
-    }
-}
+pub use course_model::smf::{hand_for, two_part_map};
 
 fn hand_to_i(h: Hand) -> i64 {
     match h {

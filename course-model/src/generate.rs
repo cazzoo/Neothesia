@@ -1,8 +1,9 @@
 //! Deterministic note generators for lessons.
 
-use super::model::{Hands, Lesson, NoteSource};
-use super::notation::{parse_notation, parse_pitch, split_note, value_beats};
-use super::smf::{Hand, LessonNote};
+use crate::model::{Hands, Lesson, NoteSource};
+use crate::notation::{parse_notation, parse_pitch, split_note, value_beats};
+use crate::smf::{Hand, LessonNote};
+use std::path::PathBuf;
 
 const VELOCITY: u8 = 80;
 const MAJOR: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
@@ -159,9 +160,9 @@ fn song_file_notes(
     bpm: f32,
 ) -> Result<Vec<LessonNote>, String> {
     let file = midi_file::MidiFile::new(path)?;
-    let bars = crate::coach::bars::BarMap::from_file(&file);
+    let bars = crate::bars::BarMap::from_file(&file);
     let (t0, t1) = bars.bar_range_secs(start_bar, end_bar);
-    let map = crate::coach::two_part_map(&file.tracks);
+    let map = crate::smf::two_part_map(&file.tracks);
     let mut out: Vec<LessonNote> = file
         .tracks
         .iter()
@@ -172,7 +173,7 @@ fn song_file_notes(
         })
         .map(|n| {
             LessonNote {
-                hand: crate::coach::hand_for(n, map),
+                hand: crate::smf::hand_for(n, map),
                 pitch: n.note,
                 start_beats: ((n.start.as_secs_f32() - t0).max(0.0)) * bpm / 60.0,
                 len_beats: (n.duration.as_secs_f32() * bpm / 60.0).max(0.05),
@@ -187,52 +188,16 @@ fn song_file_notes(
     Ok(out)
 }
 
-/// A drill on one weak passage of a song. Hands: the weak hand alone when the errors are
-/// mostly one hand's, else both (the ladder splits them). 100 % speed is the song's own tempo.
-pub fn drill_lesson(song_path: &std::path::Path, section: &crate::coach::analysis::WeakSection) -> Lesson {
-    let (bpm, beats_per_bar) = match midi_file::MidiFile::new(song_path) {
-        Ok(file) => {
-            let bars = crate::coach::bars::BarMap::from_file(&file);
-            let (t0, _) = bars.bar_range_secs(section.first_bar, section.last_bar);
-            let per_bar = file
-                .time_signatures
-                .first()
-                .map(|s| (s.numerator as f32 * 4.0 / s.denominator.max(1) as f32).round() as u8)
-                .filter(|b| *b > 0)
-                .unwrap_or(4);
-            (bars.bpm_at(t0), per_bar)
-        }
-        Err(_) => (120.0, 4),
-    };
-    let hands = match section.mostly_hand {
-        Some(Hand::Right) => Hands::Right,
-        Some(Hand::Left) => Hands::Left,
-        None => Hands::Both,
-    };
-    let place = if section.first_bar == section.last_bar {
-        format!("Bar {}", section.first_bar)
-    } else {
-        format!("Bars {}\u{2013}{}", section.first_bar, section.last_bar)
-    };
-    Lesson {
-        id: "drill".into(),
-        title: format!("Practice: {place}"),
-        instruction: "Let's work on this passage a little at a time. Start slowly and build up \u{2014} you've got this.".into(),
-        source: NoteSource::SongFile {
-            path: song_path.to_path_buf(),
-            start_bar: section.first_bar,
-            end_bar: section.last_bar,
-        },
-        hands,
-        tags: section.main_tags.iter().map(|t| t.to_string()).collect(),
-        bpm,
-        beats_per_bar,
-        goal: 0.8,
-    }
-}
-
 /// Render a lesson's note source.
 pub fn lesson_notes(lesson: &Lesson) -> Result<Vec<LessonNote>, String> {
+    lesson_notes_with(lesson, &|_| None)
+}
+
+/// Render a lesson's note source; `resolve` maps a community song id to its local file.
+pub fn lesson_notes_with(
+    lesson: &Lesson,
+    resolve: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Result<Vec<LessonNote>, String> {
     match &lesson.source {
         NoteSource::Melody { right, left } => {
             let mut notes = parse_notation(right, Hand::Right, VELOCITY)?;
@@ -254,6 +219,10 @@ pub fn lesson_notes(lesson: &Lesson) -> Result<Vec<LessonNote>, String> {
         }
         NoteSource::SongFile { path, start_bar, end_bar } => {
             song_file_notes(path, *start_bar, *end_bar, lesson.bpm)
+        }
+        NoteSource::CommunitySong { id, start_bar, end_bar } => {
+            let path = resolve(id).ok_or_else(|| format!("song {id} is not downloaded"))?;
+            song_file_notes(&path, *start_bar, *end_bar, lesson.bpm)
         }
     }
 }
@@ -277,17 +246,21 @@ mod tests {
             n(Hand::Right, 77, 8.0),
         ];
         let path = dir.join("test.mid");
-        std::fs::write(&path, crate::course::smf::render_smf(&notes, 90.0, 4)).unwrap();
+        std::fs::write(&path, crate::smf::render_smf(&notes, 90.0, 4)).unwrap();
         path
     }
 
-    fn section(first: u32, last: u32, hand: Option<Hand>) -> crate::coach::analysis::WeakSection {
-        crate::coach::analysis::WeakSection {
-            first_bar: first,
-            last_bar: last,
-            error_rate: 0.5,
-            main_tags: vec!["leap"],
-            mostly_hand: hand,
+    fn base_lesson(source: NoteSource) -> Lesson {
+        Lesson {
+            id: "l".into(),
+            title: "t".into(),
+            instruction: "i".into(),
+            source,
+            hands: Hands::Both,
+            tags: vec![],
+            bpm: 90.0,
+            beats_per_bar: 4,
+            goal: 0.8,
         }
     }
 
@@ -295,45 +268,40 @@ mod tests {
     fn song_source_extracts_bar_notes() {
         let dir = tempfile::tempdir().unwrap();
         let path = write_song(dir.path());
-        let mut lesson = drill_lesson(&path, &section(2, 2, None));
+        let mut lesson = base_lesson(NoteSource::SongFile { path: path.clone(), start_bar: 2, end_bar: 2 });
         let n = lesson_notes(&lesson).unwrap();
         assert_eq!(pitches(&n), vec![74, 76]);
         assert_eq!(n[0].start_beats, 0.0);
         assert!((n[1].start_beats - 1.0).abs() < 1e-3);
-        // Bars 1-2: notes of bar 1 and 2, bar 3 left out, first bar at 0.
         lesson.source = NoteSource::SongFile { path: path.clone(), start_bar: 1, end_bar: 2 };
         let n = lesson_notes(&lesson).unwrap();
         assert_eq!(pitches(&n), vec![72, 74, 76]);
         assert_eq!(n[0].start_beats, 0.0);
         assert!((n[1].start_beats - 4.0).abs() < 1e-3);
-        // Hands from the pitch split (one-track file, middle C).
         lesson.source = NoteSource::SongFile { path, start_bar: 3, end_bar: 3 };
         let n = lesson_notes(&lesson).unwrap();
         assert!(n.iter().any(|x| x.pitch == 48 && x.hand == Hand::Left));
         assert!(n.iter().any(|x| x.pitch == 77 && x.hand == Hand::Right));
-        // Empty range and missing file are errors, not panics.
         lesson.source = NoteSource::SongFile { path: dir.path().join("nope.mid"), start_bar: 1, end_bar: 1 };
         assert!(lesson_notes(&lesson).is_err());
     }
 
     #[test]
-    fn drill_lesson_bar_range_and_hand() {
+    fn community_song_resolves_through_resolver() {
         let dir = tempfile::tempdir().unwrap();
         let path = write_song(dir.path());
-        let both = drill_lesson(&path, &section(2, 3, None));
-        assert_eq!(both.hands, Hands::Both);
-        assert_eq!(both.goal, 0.8);
-        assert!((both.bpm - 90.0).abs() < 0.01);
-        assert_eq!(both.tags, vec!["leap".to_string()]);
-        assert!(matches!(
-            both.source,
-            NoteSource::SongFile { start_bar: 2, end_bar: 3, .. }
-        ));
-        assert!(both.title.contains("2\u{2013}3"));
-        assert_eq!(drill_lesson(&path, &section(2, 3, Some(Hand::Left))).hands, Hands::Left);
-        assert_eq!(drill_lesson(&path, &section(2, 3, Some(Hand::Right))).hands, Hands::Right);
-        // Unreadable song: falls back to 120 BPM instead of panicking.
-        assert_eq!(drill_lesson(&dir.path().join("x.mid"), &section(1, 1, None)).bpm, 120.0);
+        let song = base_lesson(NoteSource::SongFile { path: path.clone(), start_bar: 1, end_bar: 2 });
+        let community = base_lesson(NoteSource::CommunitySong { id: "abc".into(), start_bar: 1, end_bar: 2 });
+        let resolve = |id: &str| (id == "abc").then(|| path.clone());
+        let a = lesson_notes(&song).unwrap();
+        let b = lesson_notes_with(&community, &resolve).unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn community_song_unresolved_is_error() {
+        let community = base_lesson(NoteSource::CommunitySong { id: "abc".into(), start_bar: 1, end_bar: 2 });
+        assert_eq!(lesson_notes(&community).unwrap_err(), "song abc is not downloaded");
     }
 
     #[test]
