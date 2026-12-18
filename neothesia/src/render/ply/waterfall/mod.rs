@@ -202,6 +202,11 @@ impl PlyWaterfallRenderer {
         self.config.animation_speed
     }
 
+    /// Change how fast the notes fall without rebuilding the waterfall.
+    pub fn set_animation_speed(&mut self, speed: f32) {
+        self.config.animation_speed = speed;
+    }
+
     pub fn is_initialized(&self) -> bool {
         self.initialized
     }

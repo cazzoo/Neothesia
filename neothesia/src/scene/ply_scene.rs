@@ -110,6 +110,10 @@ pub struct PlyPlayingScene {
     // Top bar state
     speed_multiplier: f32,
     runtime_gain: f32,
+    /// The waterfall's fall speed, as in the config.
+    fall_speed: f32,
+    /// A popover changed the config and it has not been written to disk yet.
+    settings_dirty: bool,
     looper_active: bool,
     looper_start: f32,
     looper_end: f32,
@@ -200,6 +204,8 @@ impl PlyPlayingScene {
             playback_time: -lead_in,
             speed_multiplier: logic::clamp_speed(playback.speed),
             runtime_gain,
+            fall_speed: config.animation_speed().abs(),
+            settings_dirty: false,
             looper_active: false,
             looper_start: 0.0,
             looper_end: 0.0,
@@ -364,6 +370,7 @@ impl PlyPlayingScene {
             measures: &self.song.file.measures,
             waiting_notes: waiting,
             modal: self.modal,
+            fall_speed: self.fall_speed,
         }
     }
 
@@ -414,6 +421,16 @@ impl PlyPlayingScene {
 
     /// Carry out what the player asked for. Returns an event when the scene is left.
     fn apply_action(&mut self, ctx: &mut Context, action: HudAction) -> Option<NeothesiaEvent> {
+        let event = self.apply_action_inner(ctx, action);
+        // Fall speed is written once the popover is done (or the scene is left), not per frame.
+        if self.settings_dirty && (self.modal != Modal::Settings || event.is_some()) {
+            ctx.config.save();
+            self.settings_dirty = false;
+        }
+        event
+    }
+
+    fn apply_action_inner(&mut self, ctx: &mut Context, action: HudAction) -> Option<NeothesiaEvent> {
         let locked = self.lesson.is_some();
         match action {
             HudAction::TogglePause => self.paused = !self.paused,
@@ -434,6 +451,14 @@ impl PlyPlayingScene {
                 self.runtime_gain = logic::step_gain(g, 0);
                 self.muted = false;
                 self.apply_gain(ctx);
+            }
+            HudAction::SetFallSpeed(v) => {
+                self.fall_speed = v;
+                ctx.config.set_animation_speed(v);
+                self.settings_dirty = true;
+                if let Some(waterfall) = &mut self.waterfall {
+                    waterfall.set_animation_speed(v);
+                }
             }
             HudAction::ToggleMute => {
                 self.muted = !self.muted;

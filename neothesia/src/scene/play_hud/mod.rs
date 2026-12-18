@@ -6,6 +6,7 @@
 pub mod layout;
 pub mod logic;
 pub mod panels;
+pub mod popovers;
 pub mod timeline;
 pub mod widgets;
 
@@ -16,6 +17,7 @@ use crate::gfx::{KeyCode, is_key_pressed};
 use layout::hud_layout;
 use logic::{HudFade, Modal, Shortcut, seek_target, shortcut_for};
 use panels::{Control, action_for_click, control_at, render_top};
+use popovers::{Popovers, pop_layout};
 use timeline::Timeline;
 use widgets::Pointer;
 
@@ -45,6 +47,8 @@ pub struct HudView<'a> {
     /// Notes the song is waiting for in wait mode.
     pub waiting_notes: Vec<u8>,
     pub modal: Modal,
+    /// The waterfall's fall speed (the config's unit).
+    pub fall_speed: f32,
 }
 
 /// What the player asked for; the scene applies it.
@@ -56,6 +60,7 @@ pub enum HudAction {
     Leave,
     SpeedSteps(i32),
     SetGain(f32),
+    SetFallSpeed(f32),
     ToggleMute,
     ToggleWait,
     ToggleLoop,
@@ -104,6 +109,7 @@ pub struct Hud {
     /// The control under the pointer and for how long (tooltips show after a short hover).
     hover: Option<(Control, f32)>,
     timeline: Timeline,
+    popovers: Popovers,
 }
 
 /// Hover time before a tooltip shows.
@@ -159,7 +165,18 @@ impl Hud {
             }
         }
 
+        // A press outside an open popover closes it (unless it already switched popovers).
+        let canvas = (vw(), vh());
+        if p.just_pressed && matches!(view.modal, Modal::Volume | Modal::Settings) {
+            let on_panel = pop_layout(view.modal, &layout, view.locked, canvas.0, canvas.1)
+                .is_some_and(|pl| pl.panel.contains(p.x, p.y));
+            if !on_panel && !actions.iter().any(|a| matches!(a, HudAction::SetModal(_))) {
+                actions.push(HudAction::SetModal(Modal::None));
+            }
+        }
+
         self.timeline.update(&layout.timeline_track, view, &p, &mut actions);
+        self.popovers.update(&layout, view, canvas, &p, &mut actions);
         actions
     }
 
@@ -168,11 +185,12 @@ impl Hud {
         let layout = hud_layout(vw(), vh());
         let tip = self
             .hover
-            .filter(|(_, t)| *t >= TOOLTIP_DELAY_SECS)
+            .filter(|(_, t)| *t >= TOOLTIP_DELAY_SECS && view.modal == Modal::None)
             .map(|(c, _)| c);
         let p = Pointer::now();
         render_top(&layout, view, &p, self.fade.alpha(), tip);
         self.timeline.render(&layout.timeline_track, view, &p, self.fade.alpha());
+        self.popovers.render(&layout, view, (vw(), vh()), &p);
     }
 
     /// The player is dragging the timeline (the song holds still).
