@@ -9,6 +9,7 @@ members = [
   "devices",
   "lumi",
   "course-model",
+  "community-proto",
 ]
 
 default-members = ["neothesia"]
