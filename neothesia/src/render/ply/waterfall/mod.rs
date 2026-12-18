@@ -222,21 +222,35 @@ impl PlyWaterfallRenderer {
 
     /// Like `get_active_notes`, limited to notes accepted by `keep`.
     pub fn get_active_notes_where(&self, keep: impl Fn(&MidiNote) -> bool) -> Vec<(u8, u8)> {
-        if !self.initialized {
-            return Vec::new();
-        }
+        self.active_where(keep)
+            .map(|note| (note.note, note.velocity))
+            .collect()
+    }
 
+    /// The notes due now as (pitch, start in microseconds), limited to notes accepted by `keep`.
+    /// The start tells two back-to-back notes on one key apart.
+    pub fn get_due_notes_where(&self, keep: impl Fn(&MidiNote) -> bool) -> Vec<(u8, u64)> {
+        self.active_where(keep)
+            .map(|note| (note.note, note.start.as_micros() as u64))
+            .collect()
+    }
+
+    fn active_where<'a>(
+        &'a self,
+        keep: impl Fn(&MidiNote) -> bool + 'a,
+    ) -> impl Iterator<Item = &'a MidiNote> + 'a {
+        let current_time = self.current_time;
+        let initialized = self.initialized;
         self.notes
             .inner()
             .iter()
-            .filter(|note| keep(note))
-            .filter(|note| {
+            .filter(move |_| initialized)
+            .filter(move |note| keep(note))
+            .filter(move |note| {
                 let start = note.start.as_secs_f32();
                 let end = start + note.duration.as_secs_f32();
-                self.current_time >= start && self.current_time < end
+                current_time >= start && current_time < end
             })
-            .map(|note| (note.note, note.velocity))
-            .collect()
     }
 
     /// Notes still sounding or starting before `until`, coloured like the waterfall bars

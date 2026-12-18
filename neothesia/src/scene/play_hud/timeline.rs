@@ -8,7 +8,7 @@ use crate::scene::ply_fonts::{draw_body, draw_body_centered};
 use neothesia_core::design::colors;
 
 use super::layout::Rect;
-use super::logic::{LoopHandle, Modal, drag_loop_handle};
+use super::logic::{self, LoopHandle, Modal, drag_loop_handle};
 use super::widgets::{Pointer, token};
 use super::{HudAction, HudView};
 
@@ -166,7 +166,8 @@ impl Timeline {
         draw_body_centered(&format_clock(view.playback_time), cx, bottom + 28.0, 12.0, token(colors::PRIMARY, a));
 
         // Hover: the time under the pointer, or why the timeline does nothing.
-        if Self::hovered(track, p) && self.drag.is_none() {
+        let tip_alpha = logic::tooltip_alpha(fade);
+        if tip_alpha > 0.0 && Self::hovered(track, p) && self.drag.is_none() {
             let text = if view.locked {
                 "Locked in lessons".to_string()
             } else if on {
@@ -176,8 +177,8 @@ impl Timeline {
             };
             let w = measure_text(&text, Some(&BODY), 14, 1.0).width + 24.0;
             let y = (p.y - 15.0).clamp(top - 10.0, bottom - 20.0);
-            draw_rounded_rectangle(cx + 24.0, y, w, 30.0, 6.0, token((251, 248, 255), 0.96));
-            draw_body(&text, cx + 36.0, y + 20.0, 14.0, token((49, 47, 54), 1.0));
+            draw_rounded_rectangle(cx + 24.0, y, w, 30.0, 6.0, token((251, 248, 255), 0.96 * tip_alpha));
+            draw_body(&text, cx + 36.0, y + 20.0, 14.0, token((49, 47, 54), tip_alpha));
         }
     }
 }

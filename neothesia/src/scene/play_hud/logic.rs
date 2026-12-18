@@ -1,6 +1,6 @@
 //! Pure play-screen logic: no drawing, no `Context`. Everything here is unit tested.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::gfx::KeyCode;
@@ -230,25 +230,50 @@ pub fn release_game_notes(active: &mut HashSet<u8>) -> Vec<u8> {
     notes
 }
 
+/// A note that is due: its pitch and its start (microseconds). Two notes on one key played
+/// back to back share the pitch but not the start.
+pub type DueNote = (u8, u64);
+
 /// Wait mode, one frame: `active` are the notes due now. Notes the player already hit stay
 /// quiet while they sound (`satisfied`); the rest are waited for. Returns whether the song must
 /// hold still. Notes that are no longer due (after a seek) stop holding it.
-pub fn wait_blocked(waiting: &mut HashSet<u8>, satisfied: &mut HashSet<u8>, active: &[u8]) -> bool {
-    satisfied.retain(|n| active.contains(n));
-    waiting.retain(|n| active.contains(n));
-    for n in active {
-        if !satisfied.contains(n) {
-            waiting.insert(*n);
+pub fn wait_blocked(
+    waiting: &mut HashMap<u8, u64>,
+    satisfied: &mut HashMap<u8, u64>,
+    active: &[DueNote],
+) -> bool {
+    satisfied.retain(|n, start| active.contains(&(*n, *start)));
+    waiting.retain(|n, start| active.contains(&(*n, *start)));
+    for (n, start) in active {
+        if satisfied.get(n) != Some(start) {
+            waiting.insert(*n, *start);
         }
     }
     !waiting.is_empty()
 }
 
-/// The player pressed `note`: if the song was waiting for it, it is satisfied until it ends.
-pub fn wait_note_hit(waiting: &mut HashSet<u8>, satisfied: &mut HashSet<u8>, note: u8) {
-    if waiting.remove(&note) {
-        satisfied.insert(note);
+/// The player pressed `note`: if the song was waiting for it, that note is satisfied until it
+/// ends.
+pub fn wait_note_hit(waiting: &mut HashMap<u8, u64>, satisfied: &mut HashMap<u8, u64>, note: u8) {
+    if let Some(start) = waiting.remove(&note) {
+        satisfied.insert(note, start);
     }
+}
+
+/// The volume actually sent to the synth: silent while muted, otherwise the stored volume on
+/// the 5 % grid inside 0–200 % (NaN becomes 100 %).
+pub fn output_gain(muted: bool, gain: f32) -> f32 {
+    if muted {
+        0.0
+    } else {
+        step_gain(gain, 0)
+    }
+}
+
+/// Tooltip opacity for a HUD at `fade_alpha`: none once the HUD is dimmed, so a pointer left
+/// resting on a control does not keep a bright label over the falling notes.
+pub fn tooltip_alpha(fade_alpha: f32) -> f32 {
+    ((fade_alpha - FADE_FLOOR) / (1.0 - FADE_FLOOR)).clamp(0.0, 1.0)
 }
 
 /// Hit label at `age` seconds: (rise in px, opacity, scale). Pops in, floats up, fades out.
@@ -296,43 +321,79 @@ pub fn truncate_to_width(text: &str, max_w: f32, measure: impl Fn(&str) -> f32) 
 
 #[cfg(test)]
 mod tests {
+    fn wait_sets() -> (HashMap<u8, u64>, HashMap<u8, u64>) {
+        (HashMap::new(), HashMap::new())
+    }
+
     #[test]
     fn wait_releases_once_the_notes_are_hit() {
-        let (mut waiting, mut satisfied) = (HashSet::new(), HashSet::new());
-        assert!(wait_blocked(&mut waiting, &mut satisfied, &[60]), "a note is due");
+        let (mut waiting, mut satisfied) = wait_sets();
+        assert!(wait_blocked(&mut waiting, &mut satisfied, &[(60, 100)]), "a note is due");
         wait_note_hit(&mut waiting, &mut satisfied, 60);
         assert!(
-            !wait_blocked(&mut waiting, &mut satisfied, &[60]),
+            !wait_blocked(&mut waiting, &mut satisfied, &[(60, 100)]),
             "the hit note is still sounding but must not hold the song again"
         );
         assert!(!wait_blocked(&mut waiting, &mut satisfied, &[]), "note over");
-        assert!(wait_blocked(&mut waiting, &mut satisfied, &[60]), "the next note on that key waits again");
+        assert!(wait_blocked(&mut waiting, &mut satisfied, &[(60, 900)]), "the next note on that key waits again");
     }
 
     #[test]
     fn wait_holds_a_chord_until_every_note_is_hit() {
-        let (mut waiting, mut satisfied) = (HashSet::new(), HashSet::new());
-        assert!(wait_blocked(&mut waiting, &mut satisfied, &[60, 64]));
+        let (mut waiting, mut satisfied) = wait_sets();
+        let chord = [(60, 100), (64, 100)];
+        assert!(wait_blocked(&mut waiting, &mut satisfied, &chord));
         wait_note_hit(&mut waiting, &mut satisfied, 60);
-        assert!(wait_blocked(&mut waiting, &mut satisfied, &[60, 64]), "64 is still due");
+        assert!(wait_blocked(&mut waiting, &mut satisfied, &chord), "64 is still due");
         wait_note_hit(&mut waiting, &mut satisfied, 64);
-        assert!(!wait_blocked(&mut waiting, &mut satisfied, &[60, 64]));
+        assert!(!wait_blocked(&mut waiting, &mut satisfied, &chord));
     }
 
     #[test]
     fn wait_forgets_notes_that_are_gone_after_a_seek() {
-        let (mut waiting, mut satisfied) = (HashSet::new(), HashSet::new());
-        assert!(wait_blocked(&mut waiting, &mut satisfied, &[60]));
+        let (mut waiting, mut satisfied) = wait_sets();
+        assert!(wait_blocked(&mut waiting, &mut satisfied, &[(60, 100)]));
         assert!(!wait_blocked(&mut waiting, &mut satisfied, &[]), "nothing is due at the new position");
         assert!(waiting.is_empty());
     }
 
     #[test]
     fn a_press_nobody_waited_for_does_not_pre_satisfy_a_note() {
-        let (mut waiting, mut satisfied) = (HashSet::new(), HashSet::new());
+        let (mut waiting, mut satisfied) = wait_sets();
         wait_note_hit(&mut waiting, &mut satisfied, 60);
         assert!(satisfied.is_empty());
-        assert!(wait_blocked(&mut waiting, &mut satisfied, &[60]));
+        assert!(wait_blocked(&mut waiting, &mut satisfied, &[(60, 100)]));
+    }
+
+    #[test]
+    fn wait_holds_again_for_a_note_that_starts_where_the_same_key_just_ended() {
+        let (mut waiting, mut satisfied) = wait_sets();
+        // Two contiguous notes on one key: the pitch never leaves the due set, only its start
+        // changes.
+        assert!(wait_blocked(&mut waiting, &mut satisfied, &[(60, 100)]));
+        wait_note_hit(&mut waiting, &mut satisfied, 60);
+        assert!(!wait_blocked(&mut waiting, &mut satisfied, &[(60, 100)]));
+        assert!(
+            wait_blocked(&mut waiting, &mut satisfied, &[(60, 600)]),
+            "the second note is a new note and must be played too"
+        );
+    }
+
+    #[test]
+    fn output_gain_is_silent_when_muted_and_always_in_range() {
+        assert_eq!(output_gain(true, 1.0), 0.0);
+        assert_eq!(output_gain(false, 1.0), 1.0);
+        assert_eq!(output_gain(false, f32::NAN), 1.0, "a corrupt config volume is 100 %");
+        assert_eq!(output_gain(false, 7.0), GAIN_MAX);
+        assert_eq!(output_gain(false, -1.0), 0.0);
+    }
+
+    #[test]
+    fn tooltip_alpha_fades_out_with_the_hud() {
+        assert_eq!(tooltip_alpha(1.0), 1.0);
+        assert_eq!(tooltip_alpha(FADE_FLOOR), 0.0, "a dimmed HUD shows no tooltip");
+        let mid = tooltip_alpha((1.0 + FADE_FLOOR) / 2.0);
+        assert!(mid > 0.4 && mid < 0.6, "{mid}");
     }
 
     use super::*;

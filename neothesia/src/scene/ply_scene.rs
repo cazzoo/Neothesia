@@ -89,9 +89,10 @@ pub struct PlyPlayingScene {
     looper_start: f32,
     looper_end: f32,
     wait_mode: bool,
-    waiting_for_notes: std::collections::HashSet<u8>,
+    /// Wait mode: notes the song is waiting for (pitch -> start).
+    waiting_for_notes: std::collections::HashMap<u8, u64>,
     /// Wait mode: notes the player already hit that are still sounding.
-    wait_satisfied: std::collections::HashSet<u8>,
+    wait_satisfied: std::collections::HashMap<u8, u64>,
 
     // Cached song duration
     song_length: f32,
@@ -183,8 +184,8 @@ impl PlyPlayingScene {
             looper_start: 0.0,
             looper_end: 0.0,
             wait_mode: playback.wait_mode,
-            waiting_for_notes: std::collections::HashSet::new(),
-            wait_satisfied: std::collections::HashSet::new(),
+            waiting_for_notes: std::collections::HashMap::new(),
+            wait_satisfied: std::collections::HashMap::new(),
             song_length,
             lead_in,
             active_waterfall_notes: std::collections::HashSet::new(),
@@ -268,7 +269,7 @@ impl PlyPlayingScene {
             now,
             lead,
             notes: crate::lumi_driver::notes_to_real_time(notes, speed),
-            waiting: self.waiting_for_notes.iter().copied().collect(),
+            waiting: self.waiting_for_notes.keys().copied().collect(),
             flashes: self.lumi_flashes.clone(),
         });
     }
@@ -320,7 +321,7 @@ impl PlyPlayingScene {
 
     /// What the HUD needs to know this frame.
     fn hud_view(&self) -> HudView<'_> {
-        let mut waiting: Vec<u8> = self.waiting_for_notes.iter().copied().collect();
+        let mut waiting: Vec<u8> = self.waiting_for_notes.keys().copied().collect();
         waiting.sort_unstable();
         HudView {
             paused: self.paused,
@@ -368,8 +369,9 @@ impl PlyPlayingScene {
 
     /// The volume that is actually sent: zero while muted.
     fn apply_gain(&self, ctx: &mut Context) {
-        let gain = if self.muted { 0.0 } else { self.runtime_gain };
-        ctx.output_manager.connection().set_gain(gain);
+        ctx.output_manager
+            .connection()
+            .set_gain(logic::output_gain(self.muted, self.runtime_gain));
     }
 
     /// Begin the run again: same speed and mode, fresh score, back to the lead-in.
@@ -694,6 +696,9 @@ impl PlyPlayingScene {
 
         if self.waterfall.is_none() {
             self.initialize_waterfall(ctx);
+            // A new scene starts unmuted at its own volume, whatever the last one left the
+            // output at (a mute from the previous song, a corrupt config volume).
+            self.apply_gain(ctx);
         }
 
         // ── Keyboard shortcuts and HUD actions ──
@@ -711,23 +716,20 @@ impl PlyPlayingScene {
         let excuse_range = self.lumi_excuse_range;
         let excused_range = move |n: u8| excuse_range.is_some_and(|(lo, hi)| n < lo || n > hi);
         // Notes that became out of range after a shift no longer block wait mode.
-        self.waiting_for_notes.retain(|n| !excused_range(*n));
+        self.waiting_for_notes.retain(|n, _| !excused_range(*n));
         if !self.paused && !self.hud.is_scrubbing() {
             let speed = self.speed_multiplier;
 
             // Wait mode: don't advance if we're waiting for notes
             let blocked_by_wait = if self.wait_mode {
                 if let Some(waterfall) = &self.waterfall {
-                    let active = match &self.lesson {
+                    let due = match &self.lesson {
                         // Only the active hand's notes hold the song back in a lesson.
-                        Some(l) => waterfall.get_active_notes_where(|n| l.play.is_scored(n)),
-                        None => waterfall.get_active_notes(),
+                        Some(l) => waterfall.get_due_notes_where(|n| l.play.is_scored(n)),
+                        None => waterfall.get_due_notes_where(|_| true),
                     };
-                    let due: Vec<u8> = active
-                        .iter()
-                        .map(|(note, _)| *note)
-                        .filter(|note| !excused_range(*note))
-                        .collect();
+                    let due: Vec<logic::DueNote> =
+                        due.into_iter().filter(|(note, _)| !excused_range(*note)).collect();
                     logic::wait_blocked(&mut self.waiting_for_notes, &mut self.wait_satisfied, &due)
                 } else {
                     false

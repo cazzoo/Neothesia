@@ -120,7 +120,7 @@ pub fn render_top(l: &HudLayout, view: &HudView, p: &Pointer, fade: f32, tip: Op
     draw_icon(Icon::Close, l.close, token(colors::ON_SURFACE, fade));
     if let Some(c) = tip {
         let (text, key) = tooltip_for(c, view);
-        draw_tooltip(text, key, control_rect(l, c), 1.0);
+        draw_tooltip(text, key, control_rect(l, c), logic::tooltip_alpha(fade));
     }
 }
 
