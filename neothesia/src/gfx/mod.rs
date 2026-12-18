@@ -82,6 +82,15 @@ impl Transform {
     pub fn invert(&self, p: Pos2) -> (f32, f32) {
         ((p.x - self.offset.x) / self.scale, (p.y - self.offset.y) / self.scale)
     }
+
+    /// The same mapping moved by `dx`, `dy` drawing units: for screen shake, which moves
+    /// what is painted but never the pointer mapping.
+    pub fn shaken(&self, dx: f32, dy: f32) -> Transform {
+        Transform {
+            scale: self.scale,
+            offset: self.offset + evec2(dx * self.scale, dy * self.scale),
+        }
+    }
 }
 
 struct Frame {
@@ -89,6 +98,8 @@ struct Frame {
     screen: Rect,
     transform: Transform,
     virtual_on: bool,
+    /// Screen shake in virtual-canvas units: moves what is painted, never the pointer mapping.
+    shake: (f32, f32),
     /// Shapes outside this rectangle (egui points) are cut off.
     clip: Rect,
     /// Shapes drawn since the clip last changed.
@@ -128,6 +139,7 @@ pub fn begin_frame(ctx: &egui::Context) {
             screen,
             transform: Transform::letterbox(screen),
             virtual_on: false,
+            shake: (0.0, 0.0),
             clip: screen,
             shapes: Vec::with_capacity(f.as_ref().map_or(1024, |f| f.shapes.capacity())),
         })
@@ -149,7 +161,7 @@ pub fn set_clip(x: f32, y: f32, w: f32, h: f32) {
     with_frame(|f| {
         f.flush();
         let t = if f.virtual_on {
-            f.transform
+            f.transform.shaken(f.shake.0, f.shake.1)
         } else {
             Transform::IDENTITY
         };
@@ -168,6 +180,15 @@ pub fn clear_clip() {
 /// Draw in the virtual 1920×1080 canvas (letterboxed into the window).
 pub fn set_virtual_camera() {
     with_frame(|f| f.virtual_on = true);
+}
+
+/// Shift everything painted from now on by `dx`, `dy` virtual px (screen shake). Reset every
+/// frame; [`virtual_transform`] and so the pointer mapping stay put.
+pub fn set_shake(dx: f32, dy: f32) {
+    with_frame(|f| {
+        f.flush();
+        f.shake = (dx, dy);
+    });
 }
 
 /// Draw in window coordinates (egui points).
@@ -211,7 +232,7 @@ fn with_frame(draw: impl FnOnce(&mut Frame)) {
 fn paint(draw: impl FnOnce(&Transform, &mut Vec<Shape>)) {
     with_frame(|f| {
         let t = if f.virtual_on {
-            f.transform
+            f.transform.shaken(f.shake.0, f.shake.1)
         } else {
             Transform::IDENTITY
         };
@@ -246,6 +267,33 @@ pub fn draw_rectangle_lines(x: f32, y: f32, w: f32, h: f32, thickness: f32, colo
         s.push(Shape::rect_stroke(
             rect(t, x, y, w, h),
             0.0,
+            Stroke::new(thickness * t.scale, color.to_egui()),
+            egui::StrokeKind::Inside,
+        ))
+    });
+}
+
+fn corner(t: &Transform, radius: f32) -> egui::CornerRadius {
+    egui::CornerRadius::same((radius * t.scale).round().clamp(0.0, 255.0) as u8)
+}
+
+/// A filled rectangle with rounded corners (`radius` in drawing units).
+pub fn draw_rounded_rectangle(x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color) {
+    if w <= 0.0 || h <= 0.0 || color.a <= 0.0 {
+        return;
+    }
+    paint(|t, s| s.push(Shape::rect_filled(rect(t, x, y, w, h), corner(t, radius), color.to_egui())));
+}
+
+/// A rounded outline drawn inside the rectangle.
+pub fn draw_rounded_rectangle_lines(x: f32, y: f32, w: f32, h: f32, radius: f32, thickness: f32, color: Color) {
+    if w <= 0.0 || h <= 0.0 || color.a <= 0.0 {
+        return;
+    }
+    paint(|t, s| {
+        s.push(Shape::rect_stroke(
+            rect(t, x, y, w, h),
+            corner(t, radius),
             Stroke::new(thickness * t.scale, color.to_egui()),
             egui::StrokeKind::Inside,
         ))
@@ -356,5 +404,82 @@ mod tests {
         draw_rectangle(0.0, 0.0, 10.0, 10.0, WHITE);
         draw_text("hi", 0.0, 0.0, 20.0, WHITE);
         assert_eq!(screen_width(), VIRTUAL_W);
+    }
+
+    #[test]
+    fn shaken_moves_drawing_not_input() {
+        let t = Transform::letterbox(Rect::from_min_size(Pos2::ZERO, evec2(960.0, 540.0)));
+        let s = t.shaken(3.0, -2.0);
+        assert_eq!(s.scale, t.scale);
+        let moved = s.apply(10.0, 10.0);
+        let expected = t.apply(13.0, 8.0);
+        assert!((moved.x - expected.x).abs() < 1e-4 && (moved.y - expected.y).abs() < 1e-4);
+        // The unshaken transform still maps the same point as before.
+        assert_eq!(t.invert(t.apply(10.0, 10.0)), (10.0, 10.0));
+    }
+
+    #[test]
+    fn set_shake_moves_painting_but_not_the_pointer_mapping() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, evec2(960.0, 540.0))),
+            ..Default::default()
+        };
+        let mut mapping = (Transform::IDENTITY, Transform::IDENTITY);
+        let mut out = ctx.run_ui(input, |ui| {
+            begin_frame(ui.ctx());
+            set_virtual_camera();
+            mapping.0 = virtual_transform();
+            draw_rectangle(100.0, 100.0, 50.0, 50.0, WHITE);
+            set_shake(8.0, -4.0);
+            mapping.1 = virtual_transform();
+            draw_rectangle(100.0, 100.0, 50.0, 50.0, WHITE);
+            end_frame();
+        });
+        out.textures_delta.clear();
+        assert_eq!(mapping.0, mapping.1, "input mapping must not move with the shake");
+        let rects: Vec<Rect> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Rect(r) => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rects.len(), 2);
+        // Half-size window: 8 virtual px right is 4 points, 4 up is 2 points.
+        assert!((rects[1].min.x - rects[0].min.x - 4.0).abs() < 0.01);
+        assert!((rects[1].min.y - rects[0].min.y + 2.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn rounded_rectangle_draws_a_rect_with_corner_radius() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, evec2(960.0, 540.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            begin_frame(ui.ctx());
+            set_virtual_camera();
+            draw_rounded_rectangle(0.0, 0.0, 100.0, 100.0, 10.0, WHITE);
+            draw_rounded_rectangle_lines(0.0, 0.0, 100.0, 100.0, 10.0, 2.0, WHITE);
+            draw_rounded_rectangle(0.0, 0.0, 0.0, 100.0, 10.0, WHITE);
+            end_frame();
+        });
+        out.textures_delta.clear();
+        let rects: Vec<&egui::epaint::RectShape> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Rect(r) => Some(r),
+                _ => None,
+            })
+            .collect();
+        // Filled + outline; the zero-width one is skipped.
+        assert_eq!(rects.len(), 2);
+        // Half-size window: 10 virtual px is 5 points.
+        assert_eq!(rects[0].corner_radius, egui::CornerRadius::same(5));
+        assert_eq!(rects[1].corner_radius, egui::CornerRadius::same(5));
     }
 }

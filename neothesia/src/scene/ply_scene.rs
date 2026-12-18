@@ -15,6 +15,9 @@ use crate::{
 use std::time::Duration;
 
 use crate::render::ply::PianoKeyboardRenderer;
+use crate::scene::play_hud::logic::{self, Modal};
+use crate::scene::play_hud::feedback::Feedback;
+use crate::scene::play_hud::{Hud, HudAction, HudView};
 use crate::ui::components::{Header, NavItem};
 use crate::virtual_resolution::{vh, vmouse, vw};
 use crate::gfx::prelude::*;
@@ -63,36 +66,6 @@ pub trait PlyScene {
     }
 }
 
-/// Top bar button
-struct TopBarButton {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-}
-
-impl TopBarButton {
-    fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
-        Self { x, y, w, h }
-    }
-
-    fn is_hovered(&self, mx: f32, my: f32) -> bool {
-        mx >= self.x && mx <= self.x + self.w && my >= self.y && my <= self.y + self.h
-    }
-
-    fn render(&self, mx: f32, my: f32, mouse_down: bool) {
-        let hovered = self.is_hovered(mx, my);
-        let color = if hovered && mouse_down {
-            Color::from_rgba(97, 97, 97, 255)
-        } else if hovered {
-            Color::from_rgba(87, 87, 87, 255)
-        } else {
-            Color::from_rgba(67, 67, 67, 255)
-        };
-        draw_rectangle(self.x, self.y, self.w, self.h, color);
-    }
-}
-
 /// PLY Playing Scene — full top bar with playback controls
 /// How long a LUMI key flashes after a press, in real seconds.
 const LUMI_FLASH_SECS: f32 = 0.15;
@@ -108,14 +81,18 @@ pub struct PlyPlayingScene {
     // Top bar state
     speed_multiplier: f32,
     runtime_gain: f32,
+    /// The waterfall's fall speed, as in the config.
+    fall_speed: f32,
+    /// A popover changed the config and it has not been written to disk yet.
+    settings_dirty: bool,
     looper_active: bool,
     looper_start: f32,
     looper_end: f32,
-    is_seeking: bool,
-    is_dragging_looper_start: bool,
-    is_dragging_looper_end: bool,
     wait_mode: bool,
-    waiting_for_notes: std::collections::HashSet<u8>,
+    /// Wait mode: notes the song is waiting for (pitch -> start).
+    waiting_for_notes: std::collections::HashMap<u8, u64>,
+    /// Wait mode: notes the player already hit that are still sounding.
+    wait_satisfied: std::collections::HashMap<u8, u64>,
 
     // Cached song duration
     song_length: f32,
@@ -126,7 +103,7 @@ pub struct PlyPlayingScene {
 
     live_score: LiveScoreTracker,
     effects: EffectsManager,
-    last_timing_quality: Option<TimingQuality>,
+    feedback: Feedback,
 
     // LUMI hints: key flashes `(note, correct, until)` in song time, the LUMI's key range
     // when out-of-range notes are excused, and what the range overlay shows.
@@ -145,6 +122,14 @@ pub struct PlyPlayingScene {
     activity: crate::progress::events::ActivityTracker,
     /// The run was already reported to progression (it played to its end).
     run_reported: bool,
+
+    /// The play controls (shortcuts now; drawn controls in later tasks).
+    hud: Hud,
+    /// What is on screen over the song: the pause card or a popover.
+    modal: Modal,
+    /// Whether the song was paused before a popover opened, to restore on close.
+    paused_before_modal: bool,
+    muted: bool,
 }
 
 /// Lesson rung state: which hand is scored and the presses recorded so far.
@@ -182,7 +167,7 @@ impl PlyPlayingScene {
         song.config.wait_mode = playback.wait_mode;
 
         // Initialize gain from config
-        let runtime_gain = config.playback_gain();
+        let runtime_gain = logic::step_gain(config.playback_gain(), 0);
 
         Self {
             song,
@@ -191,22 +176,22 @@ impl PlyPlayingScene {
             mouse_was_pressed: false,
             waterfall: None,
             playback_time: -lead_in,
-            speed_multiplier: playback.speed,
+            speed_multiplier: logic::clamp_speed(playback.speed),
             runtime_gain,
+            fall_speed: config.animation_speed().abs(),
+            settings_dirty: false,
             looper_active: false,
             looper_start: 0.0,
             looper_end: 0.0,
-            is_seeking: false,
-            is_dragging_looper_start: false,
-            is_dragging_looper_end: false,
             wait_mode: playback.wait_mode,
-            waiting_for_notes: std::collections::HashSet::new(),
+            waiting_for_notes: std::collections::HashMap::new(),
+            wait_satisfied: std::collections::HashMap::new(),
             song_length,
             lead_in,
             active_waterfall_notes: std::collections::HashSet::new(),
             live_score: LiveScoreTracker::new().with_total_notes(total_notes_in_song),
             effects: EffectsManager::new(),
-            last_timing_quality: None,
+            feedback: Feedback::default(),
             lumi_flashes: Vec::new(),
             lumi_excuse_range: None,
             lumi_overlay: (None, None, None),
@@ -215,6 +200,10 @@ impl PlyPlayingScene {
             run_disturbed: false,
             activity: Default::default(),
             run_reported: false,
+            hud: Hud::new(),
+            modal: Modal::None,
+            paused_before_modal: false,
+            muted: false,
         }
     }
 
@@ -223,7 +212,7 @@ impl PlyPlayingScene {
     pub fn new_lesson(song: Song, play: crate::scene::courses::LessonPlay) -> Self {
         let session = crate::common::SessionConfig::default();
         let mut scene = Self::new(song, &session);
-        scene.speed_multiplier = play.speed;
+        scene.speed_multiplier = logic::clamp_speed(play.speed);
         scene.wait_mode = play.learn_mode;
         scene.song.config.wait_mode = play.learn_mode;
         let scored: u32 = scene
@@ -280,7 +269,7 @@ impl PlyPlayingScene {
             now,
             lead,
             notes: crate::lumi_driver::notes_to_real_time(notes, speed),
-            waiting: self.waiting_for_notes.iter().copied().collect(),
+            waiting: self.waiting_for_notes.keys().copied().collect(),
             flashes: self.lumi_flashes.clone(),
         });
     }
@@ -330,248 +319,195 @@ impl PlyPlayingScene {
         self.waterfall = Some(waterfall);
     }
 
-    fn percentage(&self) -> f32 {
-        if self.song_length <= 0.0 {
-            return 0.0;
+    /// What the HUD needs to know this frame.
+    fn hud_view(&self) -> HudView<'_> {
+        let mut waiting: Vec<u8> = self.waiting_for_notes.keys().copied().collect();
+        waiting.sort_unstable();
+        HudView {
+            paused: self.paused,
+            playback_time: self.playback_time,
+            song_length: self.song_length,
+            lead_in: self.lead_in,
+            speed: self.speed_multiplier,
+            gain: self.runtime_gain,
+            muted: self.muted,
+            wait_mode: self.wait_mode,
+            looper: self.looper_active.then_some((self.looper_start, self.looper_end)),
+            locked: self.lesson.is_some(),
+            title: crate::scoring::run_summary::song_title(&self.song.file.name),
+            subtitle: self
+                .lesson
+                .as_ref()
+                .map_or("MIDI Performance", |l| l.play.label.as_str()),
+            score: self.live_score.score(),
+            streak: self.live_score.streak().current(),
+            streak_scale: self.feedback.streak_scale(),
+            accuracy: self.live_score.accuracy() as f32,
+            measures: &self.song.file.measures,
+            waiting_notes: waiting,
+            modal: self.modal,
+            fall_speed: self.fall_speed,
+            keyboard_top: self.piano_keyboard.position().1,
         }
-        (self.playback_time / self.song_length).clamp(0.0, 1.0)
     }
 
-    fn set_percentage(&mut self, p: f32) {
-        self.run_disturbed = true;
-        self.playback_time = p.clamp(0.0, 1.0) * self.song_length;
+    /// NoteOff for every note the game is playing (never the keys the player holds).
+    fn release_notes(
+        active: &mut std::collections::HashSet<u8>,
+        keyboard: &mut PianoKeyboardRenderer,
+        ctx: &mut Context,
+    ) {
+        use midi_file::midly::{num::u7, MidiMessage};
+        for note in logic::release_game_notes(active) {
+            keyboard.handle_note_event(note, 0);
+            ctx.output_manager.connection().midi_event(
+                0u8.into(),
+                MidiMessage::NoteOff { key: u7::new(note), vel: u7::new(0) },
+            );
+        }
     }
 
-    fn format_time(secs: f32) -> String {
-        let total_secs = secs.max(0.0) as u64;
-        let mins = total_secs / 60;
-        let secs = total_secs % 60;
-        format!("{}:{:02}", mins, secs)
+    /// The volume that is actually sent: zero while muted.
+    fn apply_gain(&self, ctx: &mut Context) {
+        ctx.output_manager
+            .connection()
+            .set_gain(logic::output_gain(self.muted, self.runtime_gain));
+    }
+
+    /// Begin the run again: same speed and mode, fresh score, back to the lead-in.
+    fn restart(&mut self, ctx: &mut Context) {
+        // What was played so far still counts for progression.
+        self.report_early_exit(ctx);
+        Self::release_notes(&mut self.active_waterfall_notes, &mut self.piano_keyboard, ctx);
+        self.playback_time = -self.lead_in;
+        self.paused = false;
+        self.modal = Modal::None;
+        self.looper_active = false;
+        self.live_score = LiveScoreTracker::new().with_total_notes(self.live_score.total_song_notes());
+        self.presses.clear();
+        if let Some(l) = &mut self.lesson {
+            l.hits.clear();
+        }
+        self.run_disturbed = false;
+        self.run_reported = false;
+        self.activity = Default::default();
+        self.feedback = Feedback::default();
+        self.waiting_for_notes.clear();
+        self.wait_satisfied.clear();
+        self.lumi_flashes.clear();
+        self.effects = EffectsManager::new();
+    }
+
+    /// Carry out what the player asked for. Returns an event when the scene is left.
+    fn apply_action(&mut self, ctx: &mut Context, action: HudAction) -> Option<NeothesiaEvent> {
+        let event = self.apply_action_inner(ctx, action);
+        // Fall speed is written once the popover is done (or the scene is left), not per frame.
+        if self.settings_dirty && (self.modal != Modal::Settings || event.is_some()) {
+            ctx.config.save();
+            self.settings_dirty = false;
+        }
+        event
+    }
+
+    fn apply_action_inner(&mut self, ctx: &mut Context, action: HudAction) -> Option<NeothesiaEvent> {
+        let locked = self.lesson.is_some();
+        match action {
+            HudAction::TogglePause => self.paused = !self.paused,
+            HudAction::Resume => {
+                self.modal = Modal::None;
+                self.paused = false;
+            }
+            HudAction::Restart => self.restart(ctx),
+            HudAction::Leave => {
+                self.paused = true;
+                return Some(if locked { self.lesson_exit() } else { NeothesiaEvent::Back });
+            }
+            HudAction::SpeedSteps(n) if !locked => {
+                self.run_disturbed = true;
+                self.speed_multiplier = logic::step_speed(self.speed_multiplier, n);
+            }
+            HudAction::SetGain(g) => {
+                self.runtime_gain = logic::step_gain(g, 0);
+                self.muted = false;
+                self.apply_gain(ctx);
+            }
+            HudAction::SetFallSpeed(v) => {
+                self.fall_speed = v;
+                ctx.config.set_animation_speed(v);
+                self.settings_dirty = true;
+                if let Some(waterfall) = &mut self.waterfall {
+                    waterfall.set_animation_speed(v);
+                }
+            }
+            HudAction::ToggleMute => {
+                self.muted = !self.muted;
+                self.apply_gain(ctx);
+            }
+            HudAction::ToggleWait if !locked => {
+                self.run_disturbed = true;
+                self.wait_mode = !self.wait_mode;
+                self.song.config.wait_mode = self.wait_mode;
+                if !self.wait_mode {
+                    self.waiting_for_notes.clear();
+                    self.wait_satisfied.clear();
+                }
+            }
+            HudAction::ToggleLoop if !locked => {
+                self.run_disturbed = true;
+                self.looper_active = !self.looper_active;
+                if self.looper_active {
+                    let (start, end) =
+                        logic::default_loop(&self.song.file.measures, self.playback_time, self.song_length);
+                    self.looper_start = start;
+                    self.looper_end = end;
+                }
+            }
+            HudAction::SetLoop(start, end) if !locked => {
+                self.run_disturbed = true;
+                self.looper_start = start;
+                self.looper_end = end;
+            }
+            HudAction::Seek(t) if !locked => {
+                self.run_disturbed = true;
+                self.playback_time = t.clamp(0.0, self.song_length);
+                if let Some(waterfall) = &mut self.waterfall {
+                    waterfall.update(self.playback_time);
+                }
+                Self::release_notes(&mut self.active_waterfall_notes, &mut self.piano_keyboard, ctx);
+            }
+            HudAction::SetModal(next) => match (self.modal, next) {
+                (Modal::None, Modal::None) => {}
+                (Modal::None, opened) => {
+                    self.paused_before_modal = self.paused;
+                    self.paused = true;
+                    self.modal = opened;
+                }
+                (_, Modal::None) => {
+                    self.paused = self.paused_before_modal;
+                    self.modal = Modal::None;
+                }
+                (_, other) => self.modal = other,
+            },
+            HudAction::AllSettings if !locked => {
+                self.paused = true;
+                ctx.resume_playback_time = Some(self.playback_time);
+                // Persist scene-local speed so new_resumed restores it (wait mode
+                // travels in the song config clone below).
+                ctx.session.speed = self.speed_multiplier;
+                self.song.config.wait_mode = self.wait_mode;
+                ctx.resume_song = Some(self.song.clone());
+                return Some(NeothesiaEvent::ShowSettings);
+            }
+            // Locked in a lesson rung: speed, Wait, Loop, seeking and the Settings link.
+            _ => {}
+        }
+        None
     }
 
     // ─── Top Bar Layout Constants ───
-    const TOP_BAR_H: f32 = 30.0;
-    const PROGRESS_BAR_H: f32 = 45.0;
 
     // ─── Design System Colors (Sonic Obsidian) ───
     const COLOR_BACKGROUND: Color = Color::new(0.055, 0.055, 0.075, 1.0); // #0e0e13
-    const COLOR_SURFACE_CONTAINER: Color = Color::new(0.098, 0.098, 0.122, 1.0); // #19191f
-    const COLOR_SURFACE_CONTAINER_HIGHEST: Color = Color::new(0.145, 0.145, 0.173, 1.0); // #25252c
-    const COLOR_PRIMARY: Color = Color::new(0.859, 0.565, 1.0, 1.0); // #db90ff
-    const COLOR_PRIMARY_CONTAINER: Color = Color::new(0.827, 0.482, 1.0, 1.0); // #d37bff
-    const COLOR_SECONDARY: Color = Color::new(0.373, 0.620, 1.0, 1.0); // #5f9eff
-    const COLOR_TERTIARY: Color = Color::new(1.0, 0.431, 0.502, 1.0); // #ff6e80
-    const COLOR_ON_SURFACE: Color = Color::new(0.973, 0.961, 0.992, 1.0); // #f8f5fd
-    const COLOR_ON_SURFACE_VARIANT: Color = Color::new(0.667, 0.655, 0.694, 1.0); // #acaab1
-    const COLOR_OUTLINE_VARIANT: Color = Color::new(0.282, 0.278, 0.302, 1.0); // #48474d
-    const COLOR_SURFACE_VARIANT: Color = Color::new(0.145, 0.145, 0.173, 1.0); // #25252c
-
-    fn render_top_bar(&self, mx: f32, my: f32, mouse_down: bool) {
-        let sw = vw();
-        let dark_gray = Color::from_rgba(37, 35, 42, 255);
-
-        // Panel background
-        draw_rectangle(0.0, 0.0, sw, Self::TOP_BAR_H, dark_gray);
-
-        // ── Left: Back button ──
-        let back_btn = TopBarButton::new(0.0, 0.0, Self::TOP_BAR_H, Self::TOP_BAR_H);
-        back_btn.render(mx, my, mouse_down);
-        crate::scene::ply_fonts::draw_body("<", 10.0, 20.0, 18.0, WHITE);
-
-        // ── Center: Speed + Gain ──
-        let group_w = 170.0;
-        let gap = 20.0;
-        let total_w = group_w * 2.0 + gap;
-        let start_x = (sw - total_w) / 2.0;
-
-        // Speed group
-        let speed_x = start_x;
-        crate::scene::ply_fonts::draw_body(
-            "Speed",
-            speed_x,
-            20.0,
-            12.0,
-            Color::from_rgba(200, 200, 200, 255),
-        );
-
-        let speed_minus = TopBarButton::new(speed_x + 50.0, 3.0, 35.0, 24.0);
-        speed_minus.render(mx, my, mouse_down);
-        crate::scene::ply_fonts::draw_body("-", speed_x + 63.0, 20.0, 16.0, WHITE);
-
-        let speed_pct = format!("{}%", (self.speed_multiplier() * 100.0).round());
-        crate::scene::ply_fonts::draw_body(&speed_pct, speed_x + 88.0, 20.0, 14.0, WHITE);
-
-        let speed_plus = TopBarButton::new(speed_x + 135.0, 3.0, 35.0, 24.0);
-        speed_plus.render(mx, my, mouse_down);
-        crate::scene::ply_fonts::draw_body("+", speed_x + 148.0, 20.0, 16.0, WHITE);
-
-        // Gain group
-        let gain_x = start_x + group_w + gap;
-        crate::scene::ply_fonts::draw_body(
-            "Gain",
-            gain_x,
-            20.0,
-            12.0,
-            Color::from_rgba(200, 200, 200, 255),
-        );
-
-        let gain_minus = TopBarButton::new(gain_x + 50.0, 3.0, 35.0, 24.0);
-        gain_minus.render(mx, my, mouse_down);
-        crate::scene::ply_fonts::draw_body("-", gain_x + 63.0, 20.0, 16.0, WHITE);
-
-        let gain_pct = format!("{}%", (self.runtime_gain * 100.0).round());
-        crate::scene::ply_fonts::draw_body(&gain_pct, gain_x + 88.0, 20.0, 14.0, WHITE);
-
-        let gain_plus = TopBarButton::new(gain_x + 135.0, 3.0, 35.0, 24.0);
-        gain_plus.render(mx, my, mouse_down);
-        crate::scene::ply_fonts::draw_body("+", gain_x + 148.0, 20.0, 16.0, WHITE);
-
-        // ── Right: Playback controls ──
-        let btn_size = Self::TOP_BAR_H;
-        let mut rx = sw;
-
-        // Play / Pause button
-        rx -= btn_size;
-        let play_btn = TopBarButton::new(rx, 0.0, btn_size, btn_size);
-        play_btn.render(mx, my, mouse_down);
-        if self.paused {
-            crate::scene::ply_fonts::draw_body(">", rx + 10.0, 20.0, 18.0, WHITE);
-        } else {
-            crate::scene::ply_fonts::draw_body("||", rx + 8.0, 20.0, 16.0, WHITE);
-        }
-
-        // Looper button
-        rx -= btn_size;
-        let looper_color = if self.looper_active {
-            Color::from_rgba(56, 145, 255, 255)
-        } else {
-            Color::from_rgba(67, 67, 67, 255)
-        };
-        let looper_hover = mx >= rx && mx <= rx + btn_size && my >= 0.0 && my <= btn_size;
-        let looper_bg = if looper_hover && mouse_down {
-            Color::from_rgba(97, 97, 97, 255)
-        } else if looper_hover {
-            Color::from_rgba(87, 87, 87, 255)
-        } else {
-            looper_color
-        };
-        draw_rectangle(rx, 0.0, btn_size, btn_size, looper_bg);
-        crate::scene::ply_fonts::draw_body("L", rx + 10.0, 20.0, 16.0, WHITE);
-
-        // Wait mode button
-        rx -= btn_size;
-        let wait_color = if self.wait_mode {
-            Color::from_rgba(56, 145, 255, 255)
-        } else {
-            Color::from_rgba(67, 67, 67, 255)
-        };
-        let wait_hover = mx >= rx && mx <= rx + btn_size && my >= 0.0 && my <= btn_size;
-        let wait_bg = if wait_hover && mouse_down {
-            Color::from_rgba(97, 97, 97, 255)
-        } else if wait_hover {
-            Color::from_rgba(87, 87, 87, 255)
-        } else {
-            wait_color
-        };
-        draw_rectangle(rx, 0.0, btn_size, btn_size, wait_bg);
-        crate::scene::ply_fonts::draw_body("W", rx + 10.0, 20.0, 16.0, WHITE);
-    }
-
-    fn render_progress_bar(&self, mx: f32, my: f32, mouse_down: bool) {
-        let sw = vw();
-        let bar_y = Self::TOP_BAR_H;
-        let bar_h = Self::PROGRESS_BAR_H;
-        let progress_w = sw * self.percentage();
-
-        // Background
-        draw_rectangle(0.0, bar_y, sw, bar_h, Color::from_rgba(30, 30, 35, 255));
-
-        // Played portion
-        draw_rectangle(
-            0.0,
-            bar_y,
-            progress_w,
-            bar_h,
-            Color::from_rgba(56, 145, 255, 255),
-        );
-
-        // Hover highlight
-        if my >= bar_y && my <= bar_y + bar_h && mx >= 0.0 && mx <= sw {
-            draw_rectangle(
-                mx - 1.0,
-                bar_y,
-                2.0,
-                bar_h,
-                Color::from_rgba(255, 255, 255, 100),
-            );
-        }
-
-        // Measure markers
-        let light = Color::from_rgba(255, 255, 255, 128);
-        let dark = Color::from_rgba(102, 102, 102, 255);
-        for m in self.song.file.measures.iter() {
-            let measure_pct = m.as_secs_f32() / self.song_length;
-            let mx_pos = measure_pct * sw;
-            let color = if mx_pos < progress_w { light } else { dark };
-            draw_rectangle(mx_pos, bar_y, 1.0, bar_h, color);
-        }
-
-        // Looper region
-        if self.looper_active && self.song_length > 0.0 {
-            let loop_start_x = (self.looper_start / self.song_length) * sw;
-            let loop_end_x = (self.looper_end / self.song_length) * sw;
-
-            // Looper region overlay
-            draw_rectangle(
-                loop_start_x,
-                bar_y - 5.0,
-                loop_end_x - loop_start_x,
-                bar_h + 10.0,
-                Color::from_rgba(255, 56, 187, 60),
-            );
-
-            // Looper handles
-            let handle_w = 5.0;
-            let handle_h = bar_h + 10.0;
-
-            let ls_hover = mx >= loop_start_x - 3.0
-                && mx <= loop_start_x + handle_w + 3.0
-                && my >= bar_y - 5.0
-                && my <= bar_y + bar_h + 5.0;
-            let ls_color = if ls_hover || self.is_dragging_looper_start {
-                WHITE
-            } else {
-                Color::from_rgba(255, 56, 187, 255)
-            };
-            draw_rectangle(loop_start_x, bar_y - 5.0, handle_w, handle_h, ls_color);
-
-            let le_hover = mx >= loop_end_x - 3.0
-                && mx <= loop_end_x + handle_w + 3.0
-                && my >= bar_y - 5.0
-                && my <= bar_y + bar_h + 5.0;
-            let le_color = if le_hover || self.is_dragging_looper_end {
-                WHITE
-            } else {
-                Color::from_rgba(255, 56, 187, 255)
-            };
-            draw_rectangle(loop_end_x, bar_y - 5.0, handle_w, handle_h, le_color);
-        }
-
-        // Playback cursor — thin white line
-        draw_rectangle(progress_w - 1.0, bar_y, 2.0, bar_h, WHITE);
-
-        // Time labels
-        let current = Self::format_time(self.playback_time.max(0.0));
-        let total = Self::format_time(self.song_length);
-        let time_text = format!("{} / {}", current, total);
-        draw_text(
-            &time_text,
-            10.0,
-            bar_y + bar_h - 8.0,
-            12.0,
-            Color::from_rgba(200, 200, 200, 255),
-        );
-    }
 
     fn speed_multiplier(&self) -> f32 {
         self.speed_multiplier
@@ -617,7 +553,7 @@ impl PlyPlayingScene {
     }
 
     fn process_note_hit(&mut self, pressed_note: u8, time_offset_secs: f64) {
-        self.waiting_for_notes.remove(&pressed_note);
+        logic::wait_note_hit(&mut self.waiting_for_notes, &mut self.wait_satisfied, pressed_note);
         let t = self.playback_time + (time_offset_secs * self.speed_multiplier() as f64) as f32;
         self.presses.push((pressed_note, t));
         self.activity.note_on();
@@ -634,7 +570,9 @@ impl PlyPlayingScene {
             let quality = TimingQuality::from_delta(delta);
             self.lumi_flashes.push((pressed_note, quality != TimingQuality::Miss, until));
             let (_, milestone) = self.live_score.on_note_hit(quality);
-            self.last_timing_quality = Some(quality);
+            if let Some(anchor) = self.piano_keyboard.key_anchor(pressed_note) {
+                self.feedback.push_hit(quality, anchor);
+            }
 
             match quality {
                 TimingQuality::Miss => {
@@ -746,962 +684,6 @@ impl PlyPlayingScene {
         }
     }
 
-    /// Render the score panel in top-left corner with glassmorphism background
-    fn render_score_panel(&self) {
-        let score = self.live_score.score();
-        let streak = self.live_score.streak().current();
-        let accuracy = self.live_score.accuracy();
-
-        // Panel dimensions and position (top-left)
-        let panel_x = 32.0;
-        let panel_y = 32.0;
-        let panel_w = 220.0;
-        let panel_h = 140.0;
-
-        // Glassmorphism background (surface_container with transparency)
-        draw_rectangle(
-            panel_x,
-            panel_y,
-            panel_w,
-            panel_h,
-            Color::new(0.098, 0.098, 0.122, 0.85), // surface_container at 85% opacity
-        );
-
-        // Left accent border (2px primary color)
-        draw_rectangle(panel_x, panel_y, 3.0, panel_h, Self::COLOR_PRIMARY);
-
-        // "CURRENT SCORE" label (small, uppercase, on_surface_variant)
-        crate::scene::ply_fonts::draw_label(
-            "CURRENT SCORE",
-            panel_x + 16.0,
-            panel_y + 20.0,
-            10.0,
-            Self::COLOR_ON_SURFACE_VARIANT,
-        );
-
-        // Score number (large, primary color)
-        let score_text = format!("{}", score);
-        crate::scene::ply_fonts::draw_headline(
-            &score_text,
-            panel_x + 16.0,
-            panel_y + 55.0,
-            32.0,
-            Self::COLOR_PRIMARY,
-        );
-
-        // Streak and Accuracy row
-        let row_y = panel_y + 90.0;
-
-        // Streak label and value
-        crate::scene::ply_fonts::draw_label(
-            "STREAK",
-            panel_x + 16.0,
-            row_y,
-            8.0,
-            Self::COLOR_ON_SURFACE_VARIANT,
-        );
-        let streak_text = format!("x{}", streak);
-        crate::scene::ply_fonts::draw_body(
-            &streak_text,
-            panel_x + 16.0,
-            row_y + 18.0,
-            16.0,
-            Self::COLOR_SECONDARY,
-        );
-
-        // Separator line
-        draw_rectangle(
-            panel_x + 85.0,
-            row_y - 5.0,
-            1.0,
-            35.0,
-            Self::COLOR_OUTLINE_VARIANT,
-        );
-
-        // Accuracy label and value
-        crate::scene::ply_fonts::draw_label(
-            "ACCURACY",
-            panel_x + 95.0,
-            row_y,
-            8.0,
-            Self::COLOR_ON_SURFACE_VARIANT,
-        );
-        let accuracy_text = format!("{:.1}%", accuracy);
-        crate::scene::ply_fonts::draw_body(
-            &accuracy_text,
-            panel_x + 95.0,
-            row_y + 18.0,
-            16.0,
-            Self::COLOR_TERTIARY,
-        );
-    }
-
-    /// Render song title and session config bar in top-center
-    fn render_song_info(&self, mx: f32, my: f32, mouse_down: bool) {
-        let sw = vw();
-        let center_x = sw / 2.0;
-
-        // Song title, then what is being played: the lesson rung in a lesson,
-        // otherwise the mode. Both centred above the control bar.
-        let title_y = 20.0;
-        crate::scene::ply_fonts::draw_headline_centered(
-            crate::scoring::run_summary::song_title(&self.song.file.name),
-            center_x,
-            title_y,
-            18.0,
-            Self::COLOR_ON_SURFACE,
-        );
-
-        let subtitle = self
-            .lesson
-            .as_ref()
-            .map_or("MIDI Performance", |l| l.play.label.as_str());
-        crate::scene::ply_fonts::draw_body_centered(
-            subtitle,
-            center_x,
-            title_y + 16.0,
-            11.0,
-            Self::COLOR_ON_SURFACE_VARIANT,
-        );
-
-        let bar_y = title_y + 36.0;
-        let bar_w = 420.0;
-        let bar_h = 44.0;
-        let bar_x = center_x - bar_w / 2.0;
-
-        draw_rectangle(bar_x, bar_y, bar_w, bar_h, Self::COLOR_SURFACE_CONTAINER);
-        draw_rectangle(
-            bar_x,
-            bar_y,
-            bar_w,
-            1.0,
-            Color::new(0.282, 0.278, 0.302, 0.2),
-        );
-        draw_rectangle(
-            bar_x,
-            bar_y + bar_h - 1.0,
-            bar_w,
-            1.0,
-            Color::new(0.282, 0.278, 0.302, 0.2),
-        );
-
-        let btn_h = 20.0;
-        let btn_y = bar_y + (bar_h - btn_h) / 2.0;
-        let mut cx = bar_x + 12.0;
-
-        crate::scene::ply_fonts::draw_label(
-            "SPEED",
-            cx,
-            bar_y + 8.0,
-            7.0,
-            Self::COLOR_ON_SURFACE_VARIANT,
-        );
-
-        draw_rectangle(cx, btn_y, btn_h, btn_h, Self::COLOR_SURFACE_VARIANT);
-        crate::scene::ply_fonts::draw_body(
-            "-",
-            cx + 7.0,
-            btn_y + 14.0,
-            14.0,
-            Self::COLOR_ON_SURFACE,
-        );
-
-        let speed = self.speed_multiplier();
-        let speed_pct = (speed * 100.0).round() as i32;
-        crate::scene::ply_fonts::draw_body(
-            &format!("{}%", speed_pct),
-            cx + 24.0,
-            btn_y + 14.0,
-            12.0,
-            Self::COLOR_PRIMARY,
-        );
-
-        draw_rectangle(cx + 62.0, btn_y, btn_h, btn_h, Self::COLOR_SURFACE_VARIANT);
-        crate::scene::ply_fonts::draw_body(
-            "+",
-            cx + 67.0,
-            btn_y + 14.0,
-            14.0,
-            Self::COLOR_ON_SURFACE,
-        );
-
-        cx += 92.0;
-
-        draw_rectangle(
-            cx,
-            bar_y + 6.0,
-            1.0,
-            bar_h - 12.0,
-            Self::COLOR_OUTLINE_VARIANT,
-        );
-        cx += 8.0;
-
-        let pause_r = 14.0;
-        let pause_cx = cx + pause_r;
-        let pause_cy = bar_y + bar_h / 2.0;
-        draw_circle(pause_cx, pause_cy, pause_r, Self::COLOR_PRIMARY);
-        if self.paused {
-            let ts = 7.0;
-            draw_line(
-                pause_cx - ts / 2.0,
-                pause_cy - ts / 2.0,
-                pause_cx + ts / 2.0,
-                pause_cy,
-                2.0,
-                Self::COLOR_SURFACE_CONTAINER,
-            );
-            draw_line(
-                pause_cx + ts / 2.0,
-                pause_cy,
-                pause_cx - ts / 2.0,
-                pause_cy + ts / 2.0,
-                2.0,
-                Self::COLOR_SURFACE_CONTAINER,
-            );
-            draw_line(
-                pause_cx - ts / 2.0,
-                pause_cy + ts / 2.0,
-                pause_cx - ts / 2.0,
-                pause_cy - ts / 2.0,
-                2.0,
-                Self::COLOR_SURFACE_CONTAINER,
-            );
-        } else {
-            let bw = 2.5;
-            let bh = 12.0;
-            let bg = 4.0;
-            draw_rectangle(
-                pause_cx - bg - bw,
-                pause_cy - bh / 2.0,
-                bw,
-                bh,
-                Self::COLOR_SURFACE_CONTAINER,
-            );
-            draw_rectangle(
-                pause_cx + bg,
-                pause_cy - bh / 2.0,
-                bw,
-                bh,
-                Self::COLOR_SURFACE_CONTAINER,
-            );
-        }
-
-        cx += pause_r * 2.0 + 8.0;
-
-        draw_rectangle(
-            cx,
-            bar_y + 6.0,
-            1.0,
-            bar_h - 12.0,
-            Self::COLOR_OUTLINE_VARIANT,
-        );
-        cx += 8.0;
-
-        let wait_w = 50.0;
-        let wait_color = if self.wait_mode {
-            Self::COLOR_PRIMARY
-        } else {
-            Self::COLOR_SURFACE_VARIANT
-        };
-        let wait_hover = mx >= cx && mx <= cx + wait_w && my >= bar_y && my <= bar_y + bar_h;
-        let wait_bg = if wait_hover && mouse_down {
-            Color::new(0.2, 0.2, 0.25, 1.0)
-        } else if self.wait_mode {
-            Color::new(0.145, 0.098, 0.2, 1.0)
-        } else {
-            wait_color
-        };
-        draw_rectangle(cx, bar_y + 4.0, wait_w, bar_h - 8.0, wait_bg);
-        draw_rectangle(
-            cx,
-            bar_y + 4.0,
-            wait_w,
-            bar_h - 8.0,
-            Color::new(wait_color.r, wait_color.g, wait_color.b, 0.5),
-        );
-        let wait_text_color = if self.wait_mode {
-            Self::COLOR_ON_SURFACE
-        } else {
-            Self::COLOR_ON_SURFACE_VARIANT
-        };
-        crate::scene::ply_fonts::draw_label(
-            "WAIT",
-            cx + 13.0,
-            bar_y + bar_h / 2.0 + 4.0,
-            10.0,
-            wait_text_color,
-        );
-
-        cx += wait_w + 6.0;
-
-        let loop_w = 50.0;
-        let loop_color = if self.looper_active {
-            Self::COLOR_SECONDARY
-        } else {
-            Self::COLOR_SURFACE_VARIANT
-        };
-        let loop_hover = mx >= cx && mx <= cx + loop_w && my >= bar_y && my <= bar_y + bar_h;
-        let loop_bg = if loop_hover && mouse_down {
-            Color::new(0.2, 0.2, 0.25, 1.0)
-        } else if self.looper_active {
-            Color::new(0.098, 0.145, 0.2, 1.0)
-        } else {
-            loop_color
-        };
-        draw_rectangle(cx, bar_y + 4.0, loop_w, bar_h - 8.0, loop_bg);
-        draw_rectangle(
-            cx,
-            bar_y + 4.0,
-            loop_w,
-            bar_h - 8.0,
-            Color::new(loop_color.r, loop_color.g, loop_color.b, 0.5),
-        );
-        let loop_text_color = if self.looper_active {
-            Self::COLOR_ON_SURFACE
-        } else {
-            Self::COLOR_ON_SURFACE_VARIANT
-        };
-        crate::scene::ply_fonts::draw_label(
-            "LOOP",
-            cx + 11.0,
-            bar_y + bar_h / 2.0 + 4.0,
-            10.0,
-            loop_text_color,
-        );
-
-        cx += loop_w + 8.0;
-
-        draw_rectangle(
-            cx,
-            bar_y + 6.0,
-            1.0,
-            bar_h - 12.0,
-            Self::COLOR_OUTLINE_VARIANT,
-        );
-        cx += 8.0;
-
-        let settings_r = 12.0;
-        draw_circle(
-            cx + settings_r,
-            bar_y + bar_h / 2.0,
-            settings_r,
-            Self::COLOR_SURFACE_VARIANT,
-        );
-        crate::scene::ply_fonts::draw_body(
-            "⚙",
-            cx + settings_r - 6.0,
-            bar_y + bar_h / 2.0 + 5.0,
-            12.0,
-            Self::COLOR_ON_SURFACE_VARIANT,
-        );
-    }
-
-    /// Handle clicks on pause and settings buttons in the session config bar
-    fn handle_song_info_click(
-        &mut self,
-        mx: f32,
-        my: f32,
-        mouse_just_pressed: bool,
-        ctx: &mut Context,
-    ) -> Option<NeothesiaEvent> {
-        if !mouse_just_pressed {
-            return None;
-        }
-
-        let sw = vw();
-        let center_x = sw / 2.0;
-        let title_y = 16.0;
-        let bar_y = title_y + 40.0;
-        let bar_w = 420.0;
-        let bar_h = 44.0;
-        let bar_x = center_x - bar_w / 2.0;
-
-        if my < bar_y || my > bar_y + bar_h || mx < bar_x || mx > bar_x + bar_w {
-            return None;
-        }
-
-        // A lesson rung fixes speed and mode: only pause and leave work in it.
-        let locked = self.lesson.is_some();
-        let btn_h = 20.0;
-        let btn_y = bar_y + (bar_h - btn_h) / 2.0;
-        let mut cx = bar_x + 12.0;
-
-        if !locked && mx >= cx && mx <= cx + btn_h && my >= btn_y && my <= btn_y + btn_h {
-            self.run_disturbed = true;
-            self.speed_multiplier = (self.speed_multiplier - 0.1).max(0.0);
-            return None;
-        }
-
-        if !locked && mx >= cx + 62.0 && mx <= cx + 62.0 + btn_h && my >= btn_y && my <= btn_y + btn_h {
-            self.run_disturbed = true;
-            self.speed_multiplier = (self.speed_multiplier + 0.1).max(0.0);
-            return None;
-        }
-
-        cx += 92.0;
-        cx += 8.0;
-
-        let pause_r = 14.0;
-        let pause_cx = cx + pause_r;
-        let pause_cy = bar_y + bar_h / 2.0;
-        let pause_dist = ((mx - pause_cx).powi(2) + (my - pause_cy).powi(2)).sqrt();
-        if pause_dist <= pause_r {
-            self.paused = !self.paused;
-            return None;
-        }
-
-        cx += pause_r * 2.0 + 8.0;
-        cx += 8.0;
-
-        let wait_w = 50.0;
-        if !locked && mx >= cx && mx <= cx + wait_w {
-            self.run_disturbed = true;
-            self.wait_mode = !self.wait_mode;
-            self.song.config.wait_mode = self.wait_mode;
-            if !self.wait_mode {
-                self.waiting_for_notes.clear();
-            }
-            return None;
-        }
-
-        cx += wait_w + 6.0;
-
-        let loop_w = 50.0;
-        if !locked && mx >= cx && mx <= cx + loop_w {
-            self.run_disturbed = true;
-            self.looper_active = !self.looper_active;
-            if self.looper_active {
-                let start = if self.looper_start > 0.0 {
-                    self.looper_start
-                } else {
-                    self.playback_time.max(0.0)
-                };
-                let end = if self.looper_end > self.looper_start {
-                    self.looper_end
-                } else {
-                    (self.playback_time + 5.0).min(self.song_length)
-                };
-                self.looper_start = start;
-                self.looper_end = end;
-            }
-            return None;
-        }
-
-        cx += loop_w + 8.0;
-        cx += 8.0;
-
-        let settings_r = 12.0;
-        let settings_cx = cx + settings_r;
-        let settings_cy = bar_y + bar_h / 2.0;
-        let settings_dist = ((mx - settings_cx).powi(2) + (my - settings_cy).powi(2)).sqrt();
-        if settings_dist <= settings_r {
-            self.paused = true;
-            if locked {
-                // No resume bookkeeping: nothing of a rung may leak into a normal song.
-                return Some(self.lesson_exit());
-            }
-            ctx.resume_playback_time = Some(self.playback_time);
-            // Persist scene-local speed so new_resumed restores it (wait mode
-            // travels in the song config clone below).
-            ctx.session.speed = self.speed_multiplier;
-            self.song.config.wait_mode = self.wait_mode;
-            ctx.resume_song = Some(self.song.clone());
-            return Some(NeothesiaEvent::ShowSettings);
-        }
-
-        None
-    }
-
-    /// Render vertical timeline progress bar on left side
-    fn render_vertical_timeline(&self, mx: f32, my: f32, mouse_down: bool) {
-        let screen_h = vh();
-        let center_y = screen_h / 2.0;
-
-        let timeline_x = 40.0;
-        let timeline_top = center_y - 200.0;
-        let timeline_bottom = center_y + 200.0;
-        let timeline_h = timeline_bottom - timeline_top;
-
-        let current_time = self.playback_time.max(0.0);
-        let remaining_time = (self.song_length - self.playback_time).max(0.0);
-
-        crate::scene::ply_fonts::draw_mono(
-            &Self::format_time(remaining_time),
-            timeline_x - 5.0,
-            timeline_top - 14.0,
-            10.0,
-            Self::COLOR_ON_SURFACE_VARIANT,
-        );
-
-        crate::scene::ply_fonts::draw_mono(
-            &Self::format_time(current_time),
-            timeline_x - 5.0,
-            timeline_bottom + 8.0,
-            10.0,
-            Self::COLOR_PRIMARY,
-        );
-
-        draw_rectangle(
-            timeline_x - 2.0,
-            timeline_top,
-            4.0,
-            timeline_h,
-            Self::COLOR_SURFACE_CONTAINER_HIGHEST,
-        );
-
-        if self.looper_active {
-            let loop_start_y =
-                timeline_bottom - (self.looper_start / self.song_length) * timeline_h;
-            let loop_end_y = timeline_bottom - (self.looper_end / self.song_length) * timeline_h;
-
-            draw_rectangle(
-                timeline_x - 4.0,
-                loop_end_y,
-                8.0,
-                loop_start_y - loop_end_y,
-                Color::new(0.373, 0.620, 1.0, 0.15),
-            );
-
-            let start_hover = (mx - timeline_x).abs() < 12.0 && (my - loop_start_y).abs() < 8.0;
-            let start_r = if start_hover { 7.0 } else { 5.0 };
-            draw_rectangle(
-                timeline_x - 12.0,
-                loop_start_y - 2.0,
-                24.0,
-                4.0,
-                Self::COLOR_SECONDARY,
-            );
-            draw_circle(timeline_x, loop_start_y, start_r, Self::COLOR_SECONDARY);
-
-            let end_hover = (mx - timeline_x).abs() < 12.0 && (my - loop_end_y).abs() < 8.0;
-            let end_r = if end_hover { 7.0 } else { 5.0 };
-            draw_rectangle(
-                timeline_x - 12.0,
-                loop_end_y - 2.0,
-                24.0,
-                4.0,
-                Self::COLOR_SECONDARY,
-            );
-            draw_circle(timeline_x, loop_end_y, end_r, Self::COLOR_SECONDARY);
-        }
-
-        let progress = self.percentage();
-        let fill_h = timeline_h * progress;
-        draw_rectangle(
-            timeline_x - 2.0,
-            timeline_bottom - fill_h,
-            4.0,
-            fill_h,
-            Self::COLOR_PRIMARY,
-        );
-
-        let thumb_y = timeline_bottom - fill_h;
-        draw_circle(timeline_x, thumb_y, 8.0, Self::COLOR_PRIMARY);
-        draw_circle(
-            timeline_x,
-            thumb_y,
-            12.0,
-            Color::new(0.859, 0.565, 1.0, 0.3),
-        );
-    }
-
-    fn handle_vertical_timeline_click(
-        &mut self,
-        mx: f32,
-        my: f32,
-        mouse_down: bool,
-        mouse_just_pressed: bool,
-    ) {
-        let screen_h = vh();
-        let center_y = screen_h / 2.0;
-        let timeline_x = 40.0;
-        let timeline_top = center_y - 200.0;
-        let timeline_bottom = center_y + 200.0;
-        let timeline_h = timeline_bottom - timeline_top;
-
-        if mx < timeline_x - 20.0 || mx > timeline_x + 20.0 {
-            if !mouse_down {
-                self.is_seeking = false;
-                self.is_dragging_looper_start = false;
-                self.is_dragging_looper_end = false;
-            }
-            return;
-        }
-
-        if my < timeline_top - 20.0 || my > timeline_bottom + 20.0 {
-            if !mouse_down {
-                self.is_seeking = false;
-                self.is_dragging_looper_start = false;
-                self.is_dragging_looper_end = false;
-            }
-            return;
-        }
-
-        let y_to_time = |y: f32| -> f32 {
-            let p = ((timeline_bottom - y) / timeline_h).clamp(0.0, 1.0);
-            p * self.song_length
-        };
-
-        if self.looper_active && mouse_just_pressed {
-            let loop_start_y =
-                timeline_bottom - (self.looper_start / self.song_length) * timeline_h;
-            let loop_end_y = timeline_bottom - (self.looper_end / self.song_length) * timeline_h;
-
-            if (my - loop_start_y).abs() < 10.0 {
-                self.is_dragging_looper_start = true;
-                self.is_seeking = false;
-                return;
-            }
-            if (my - loop_end_y).abs() < 10.0 {
-                self.is_dragging_looper_end = true;
-                self.is_seeking = false;
-                return;
-            }
-        }
-
-        if self.is_dragging_looper_start && mouse_down {
-            let new_start = y_to_time(my);
-            if new_start > self.looper_end {
-                self.looper_start = self.looper_end;
-            } else {
-                self.looper_start = new_start;
-            }
-            return;
-        }
-
-        if self.is_dragging_looper_end && mouse_down {
-            let new_end = y_to_time(my);
-            if new_end < self.looper_start {
-                self.looper_end = self.looper_start;
-            } else {
-                self.looper_end = new_end;
-            }
-            return;
-        }
-
-        if mouse_just_pressed {
-            self.is_seeking = true;
-        }
-
-        if self.is_seeking && mouse_down {
-            let p = ((timeline_bottom - my) / timeline_h).clamp(0.0, 1.0);
-            self.set_percentage(p);
-            if let Some(waterfall) = &mut self.waterfall {
-                waterfall.update(self.playback_time);
-            }
-        }
-
-        if !mouse_down {
-            self.is_seeking = false;
-            self.is_dragging_looper_start = false;
-            self.is_dragging_looper_end = false;
-        }
-    }
-
-    /// Render latest timing quality feedback on top-right
-    fn render_timing_feedback(&self) {
-        if let Some(quality) = &self.last_timing_quality {
-            let (text, color) = match quality {
-                TimingQuality::Perfect => ("PERFECT", Color::new(1.0, 0.843, 0.0, 1.0)), // Gold
-                TimingQuality::Good => ("GOOD", Color::new(0.0, 1.0, 0.0, 1.0)),         // Green
-                TimingQuality::Okay => ("OKAY", Color::new(0.0, 0.533, 1.0, 1.0)),       // Blue
-                TimingQuality::Miss => ("MISS", Color::new(1.0, 0.0, 0.0, 1.0)),         // Red
-            };
-
-            let screen_w = vw();
-            let panel_y = 32.0;
-            let panel_x = screen_w - 200.0;
-            let panel_w = 160.0;
-            let panel_h = 80.0;
-
-            // Background panel
-            draw_rectangle(
-                panel_x,
-                panel_y,
-                panel_w,
-                panel_h,
-                Color::new(0.098, 0.098, 0.122, 0.85), // surface_container at 85% opacity
-            );
-
-            // Right accent border (colored by quality)
-            draw_rectangle(panel_x + panel_w - 3.0, panel_y, 3.0, panel_h, color);
-
-            // "LAST NOTE" label
-            crate::scene::ply_fonts::draw_label(
-                "LAST NOTE",
-                panel_x + 12.0,
-                panel_y + 20.0,
-                10.0,
-                Self::COLOR_ON_SURFACE_VARIANT,
-            );
-
-            // Quality text (large, colored)
-            crate::scene::ply_fonts::draw_headline(
-                text,
-                panel_x + 12.0,
-                panel_y + 55.0,
-                28.0,
-                color,
-            );
-        }
-    }
-
-    /// Render MIDI log overlay on right side
-    fn render_midi_log(&self) {
-        // Only show if there are recent MIDI events (placeholder for now)
-        let screen_w = vw();
-        let screen_h = vh();
-
-        let log_x = screen_w - 180.0;
-        let log_y = screen_h / 2.0 - 80.0;
-        let log_w = 160.0;
-        let log_h = 160.0;
-
-        // Sample MIDI events (in real implementation, these would come from actual MIDI input)
-        let events = [
-            ("NOTE_ON 64 VEL:98", Self::COLOR_PRIMARY),
-            ("NOTE_ON 67 VEL:102", Self::COLOR_SECONDARY),
-            ("NOTE_OFF 64 VEL:0", Self::COLOR_PRIMARY),
-            ("CC_SUSTAIN 127", Self::COLOR_TERTIARY),
-        ];
-
-        for (i, (text, color)) in events.iter().enumerate() {
-            let event_y = log_y + (i as f32) * 35.0;
-            let opacity = 0.9 - (i as f32) * 0.15;
-
-            // Event background
-            draw_rectangle(
-                log_x,
-                event_y,
-                log_w,
-                28.0,
-                Color::new(0.0, 0.0, 0.0, 0.6 * opacity),
-            );
-
-            // Right accent border
-            draw_rectangle(
-                log_x + log_w - 2.0,
-                event_y,
-                2.0,
-                28.0,
-                Color::new(color.r, color.g, color.b, opacity),
-            );
-
-            // Event text
-            crate::scene::ply_fonts::draw_mono(
-                text,
-                log_x + 8.0,
-                event_y + 18.0,
-                9.0,
-                Color::new(color.r, color.g, color.b, opacity),
-            );
-        }
-    }
-
-    /// Render close button in top-right corner
-    fn render_close_button(&self, mx: f32, my: f32, mouse_down: bool) {
-        let screen_w = vw();
-        let btn_x = screen_w - 60.0;
-        let btn_y = 32.0;
-        let btn_size = 40.0;
-
-        // Button background (surface_container_highest)
-        draw_rectangle(
-            btn_x,
-            btn_y,
-            btn_size,
-            btn_size,
-            Self::COLOR_SURFACE_CONTAINER_HIGHEST,
-        );
-
-        // Hover effect
-        if mx >= btn_x && mx <= btn_x + btn_size && my >= btn_y && my <= btn_y + btn_size {
-            draw_rectangle(
-                btn_x,
-                btn_y,
-                btn_size,
-                btn_size,
-                Color::new(1.0, 0.431, 0.502, 0.2),
-            );
-        }
-
-        // X icon
-        let icon_size = 14.0;
-        let icon_x = btn_x + (btn_size - icon_size) / 2.0;
-        let icon_y = btn_y + (btn_size - icon_size) / 2.0;
-
-        draw_line(
-            icon_x,
-            icon_y,
-            icon_x + icon_size,
-            icon_y + icon_size,
-            2.0,
-            Self::COLOR_ON_SURFACE,
-        );
-        draw_line(
-            icon_x + icon_size,
-            icon_y,
-            icon_x,
-            icon_y + icon_size,
-            2.0,
-            Self::COLOR_ON_SURFACE,
-        );
-    }
-
-    /// Handle close button click
-    fn handle_close_button_click(&self, mx: f32, my: f32) -> Option<NeothesiaEvent> {
-        let screen_w = vw();
-        let btn_x = screen_w - 60.0;
-        let btn_y = 32.0;
-        let btn_size = 40.0;
-
-        if mx >= btn_x && mx <= btn_x + btn_size && my >= btn_y && my <= btn_y + btn_size {
-            Some(NeothesiaEvent::Back)
-        } else {
-            None
-        }
-    }
-
-    fn handle_top_bar_click(
-        &mut self,
-        ctx: &mut Context,
-        mx: f32,
-        my: f32,
-    ) -> Option<NeothesiaEvent> {
-        let sw = vw();
-        let btn_size = Self::TOP_BAR_H;
-
-        // ── Back button ──
-        if mx >= 0.0 && mx <= btn_size && my >= 0.0 && my <= btn_size {
-            return Some(NeothesiaEvent::Back);
-        }
-
-        // ── Speed controls ──
-        let group_w = 170.0;
-        let gap = 20.0;
-        let total_w = group_w * 2.0 + gap;
-        let start_x = (sw - total_w) / 2.0;
-        let speed_x = start_x;
-
-        if mx >= speed_x + 50.0 && mx <= speed_x + 85.0 && my >= 3.0 && my <= 27.0 {
-            self.run_disturbed = true;
-            self.speed_multiplier = (self.speed_multiplier - 0.1).max(0.0);
-        }
-        if mx >= speed_x + 135.0 && mx <= speed_x + 170.0 && my >= 3.0 && my <= 27.0 {
-            self.run_disturbed = true;
-            self.speed_multiplier = (self.speed_multiplier + 0.1).max(0.0);
-        }
-
-        // ── Gain controls ──
-        let gain_x = start_x + group_w + gap;
-        if mx >= gain_x + 50.0 && mx <= gain_x + 85.0 && my >= 3.0 && my <= 27.0 {
-            self.runtime_gain = (self.runtime_gain - 0.1).max(0.0);
-            ctx.output_manager.connection().set_gain(self.runtime_gain);
-        }
-        if mx >= gain_x + 135.0 && mx <= gain_x + 170.0 && my >= 3.0 && my <= 27.0 {
-            self.runtime_gain += 0.1;
-            ctx.output_manager.connection().set_gain(self.runtime_gain);
-        }
-
-        // ── Right buttons ──
-        let mut rx = sw;
-
-        // Play / Pause
-        rx -= btn_size;
-        if mx >= rx && mx <= rx + btn_size && my >= 0.0 && my <= btn_size {
-            self.paused = !self.paused;
-        }
-
-        // Looper toggle
-        rx -= btn_size;
-        if mx >= rx && mx <= rx + btn_size && my >= 0.0 && my <= btn_size {
-            self.run_disturbed = true;
-            self.looper_active = !self.looper_active;
-            if self.looper_active && self.looper_start == 0.0 && self.looper_end == 0.0 {
-                self.looper_start = self.playback_time.max(0.0);
-                self.looper_end = (self.playback_time + 5.0).min(self.song_length);
-            }
-        }
-
-        // Wait mode toggle
-        rx -= btn_size;
-        if mx >= rx && mx <= rx + btn_size && my >= 0.0 && my <= btn_size {
-            self.run_disturbed = true;
-            self.wait_mode = !self.wait_mode;
-            self.song.config.wait_mode = self.wait_mode;
-        }
-
-        None
-    }
-
-    fn handle_progress_bar_click(
-        &mut self,
-        mx: f32,
-        my: f32,
-        mouse_down: bool,
-        mouse_just_pressed: bool,
-    ) {
-        let sw = vw();
-        let bar_y = Self::TOP_BAR_H;
-        let bar_h = Self::PROGRESS_BAR_H;
-
-        if !mouse_down {
-            self.is_seeking = false;
-            self.is_dragging_looper_start = false;
-            self.is_dragging_looper_end = false;
-            return;
-        }
-
-        // Check looper handle dragging
-        if self.looper_active && self.song_length > 0.0 {
-            let loop_start_x = (self.looper_start / self.song_length) * sw;
-            let loop_end_x = (self.looper_end / self.song_length) * sw;
-
-            if self.is_dragging_looper_start {
-                let p = (mx / sw).clamp(0.0, 1.0);
-                let new_time = p * self.song_length;
-                if new_time < self.looper_end - 0.5 {
-                    self.looper_start = new_time;
-                }
-                return;
-            }
-
-            if self.is_dragging_looper_end {
-                let p = (mx / sw).clamp(0.0, 1.0);
-                let new_time = p * self.song_length;
-                if new_time > self.looper_start + 0.5 {
-                    self.looper_end = new_time;
-                }
-                return;
-            }
-
-            // Start dragging on mouse press near handles
-            if mouse_just_pressed {
-                if (loop_start_x - mx).abs() < 10.0 {
-                    self.is_dragging_looper_start = true;
-                    return;
-                }
-                if (loop_end_x - mx).abs() < 10.0 {
-                    self.is_dragging_looper_end = true;
-                    return;
-                }
-            }
-        }
-
-        // Regular seek
-        if my >= bar_y && my <= bar_y + bar_h {
-            if mouse_just_pressed {
-                self.is_seeking = true;
-            }
-            if self.is_seeking {
-                let p = (mx / sw).clamp(0.0, 1.0);
-                self.set_percentage(p);
-                if let Some(waterfall) = &mut self.waterfall {
-                    waterfall.update(self.playback_time);
-                }
-            }
-        }
-    }
 }
 
 impl PlyPlayingScene {
@@ -1711,61 +693,22 @@ impl PlyPlayingScene {
         let dt = delta.as_secs_f32();
         let (mouse_x, mouse_y) = vmouse();
         let mouse_down = is_mouse_button_down(MouseButton::Left);
-        let mouse_just_pressed = is_mouse_button_pressed(MouseButton::Left);
 
         if self.waterfall.is_none() {
             self.initialize_waterfall(ctx);
+            // A new scene starts unmuted at its own volume, whatever the last one left the
+            // output at (a mute from the previous song, a corrupt config volume).
+            self.apply_gain(ctx);
         }
 
-        // ── Keyboard shortcuts ──
-        if is_key_pressed(KeyCode::Escape) {
-            if self.lesson.is_some() {
-                return Some(self.lesson_exit());
-            }
-            self.paused = true;
-            return Some(NeothesiaEvent::Back);
-        }
-        if is_key_pressed(KeyCode::Space) {
-            self.paused = !self.paused;
-        }
-
-        // Arrow keys: speed adjustment
-        let rung_locked = self.lesson.is_some();
-        if !rung_locked && is_key_pressed(KeyCode::Up) {
-            self.run_disturbed = true;
-            self.speed_multiplier = (self.speed_multiplier + 0.1).max(0.0);
-        }
-        if !rung_locked && is_key_pressed(KeyCode::Down) {
-            self.run_disturbed = true;
-            self.speed_multiplier = (self.speed_multiplier - 0.1).max(0.0);
-        }
-
-        // ── Close button click handling ──
-        if mouse_just_pressed {
-            if let Some(event) = self.handle_close_button_click(mouse_x, mouse_y) {
-                if self.lesson.is_some() {
-                    return Some(self.lesson_exit());
-                }
-                self.paused = true;
+        // ── Keyboard shortcuts and HUD actions ──
+        let mut hud = std::mem::take(&mut self.hud);
+        let actions = hud.update(dt, &self.hud_view());
+        self.hud = hud;
+        for action in actions {
+            if let Some(event) = self.apply_action(ctx, action) {
                 return Some(event);
             }
-        }
-
-        // ── Song info button click handling (pause, settings) ──
-        if mouse_just_pressed {
-            if let Some(event) =
-                self.handle_song_info_click(mouse_x, mouse_y, mouse_just_pressed, ctx)
-            {
-                if self.lesson.is_some() && !matches!(event, NeothesiaEvent::MidiInput { .. }) {
-                    return Some(self.lesson_exit());
-                }
-                return Some(event);
-            }
-        }
-
-        // ── Vertical timeline seek interaction ──
-        if !rung_locked && (mouse_just_pressed || mouse_down) {
-            self.handle_vertical_timeline_click(mouse_x, mouse_y, mouse_down, mouse_just_pressed);
         }
 
         // ── Playback advancement ──
@@ -1773,24 +716,21 @@ impl PlyPlayingScene {
         let excuse_range = self.lumi_excuse_range;
         let excused_range = move |n: u8| excuse_range.is_some_and(|(lo, hi)| n < lo || n > hi);
         // Notes that became out of range after a shift no longer block wait mode.
-        self.waiting_for_notes.retain(|n| !excused_range(*n));
-        if !self.paused && !self.is_seeking {
+        self.waiting_for_notes.retain(|n, _| !excused_range(*n));
+        if !self.paused && !self.hud.is_scrubbing() {
             let speed = self.speed_multiplier;
 
             // Wait mode: don't advance if we're waiting for notes
             let blocked_by_wait = if self.wait_mode {
                 if let Some(waterfall) = &self.waterfall {
-                    let active = match &self.lesson {
+                    let due = match &self.lesson {
                         // Only the active hand's notes hold the song back in a lesson.
-                        Some(l) => waterfall.get_active_notes_where(|n| l.play.is_scored(n)),
-                        None => waterfall.get_active_notes(),
+                        Some(l) => waterfall.get_due_notes_where(|n| l.play.is_scored(n)),
+                        None => waterfall.get_due_notes_where(|_| true),
                     };
-                    for (note, _) in &active {
-                        if !self.waiting_for_notes.contains(note) && !excused_range(*note) {
-                            self.waiting_for_notes.insert(*note);
-                        }
-                    }
-                    !self.waiting_for_notes.is_empty()
+                    let due: Vec<logic::DueNote> =
+                        due.into_iter().filter(|(note, _)| !excused_range(*note)).collect();
+                    logic::wait_blocked(&mut self.waiting_for_notes, &mut self.wait_satisfied, &due)
                 } else {
                     false
                 }
@@ -1819,7 +759,7 @@ impl PlyPlayingScene {
             waterfall.update(self.playback_time);
 
             // Waterfall audio and learn mode
-            if !self.paused && !self.is_seeking {
+            if !self.paused && !self.hud.is_scrubbing() {
                 // In a lesson the game plays only the hand the player is not playing.
                 let active_notes = match lesson_auto_notes {
                     Some(auto) => auto,
@@ -1862,6 +802,9 @@ impl PlyPlayingScene {
                 for note in upcoming_notes {
                     self.piano_keyboard.highlight_key(note, true);
                 }
+            } else {
+                // Paused or seeking: the notes the game was playing must not ring on.
+                Self::release_notes(&mut self.active_waterfall_notes, &mut self.piano_keyboard, ctx);
             }
         }
 
@@ -1925,6 +868,8 @@ impl PlyPlayingScene {
         self.mouse_was_pressed = mouse_down;
 
         self.effects.update(delta);
+        self.feedback.update(dt);
+        self.feedback.note_streak(self.live_score.streak().current());
         self.feed_lumi(ctx);
 
         if !self.paused && !self.looper_active && self.playback_time >= self.song_length {
@@ -2064,8 +1009,9 @@ impl PlyScene for PlyPlayingScene {
     fn render(&mut self, _ctx: &mut Context) {
         clear_background(Self::COLOR_BACKGROUND);
 
-        let (mx, my) = vmouse();
-        let mouse_down = is_mouse_button_down(MouseButton::Left);
+        // A few pixels of shake on the song only; the HUD stays steady and so does the pointer.
+        let (shake_x, shake_y) = self.effects.shake().offset();
+        crate::gfx::set_shake(shake_x * 5.0, shake_y * 5.0);
 
         if let Some(waterfall) = &mut self.waterfall {
             let sw = vw();
@@ -2075,12 +1021,17 @@ impl PlyScene for PlyPlayingScene {
         self.piano_keyboard.render();
         let (range, shift, hint) = self.lumi_overlay;
         self.piano_keyboard.render_lumi_range(range, shift, hint);
+        self.feedback.render();
 
-        self.render_score_panel();
-        self.render_timing_feedback();
-        self.render_song_info(mx, my, mouse_down);
-        self.render_vertical_timeline(mx, my, mouse_down);
-        self.render_close_button(mx, my, mouse_down);
+        // Milestone flash: a tint over the song.
+        let (r, g, b, a) = self.effects.flash().color();
+        if a > 0.0 {
+            draw_rectangle(0.0, 0.0, vw(), vh(), Color::new(r, g, b, a * 0.3));
+        }
+
+        crate::gfx::set_shake(0.0, 0.0);
+        let view = self.hud_view();
+        self.hud.render(&view);
     }
 }
 
