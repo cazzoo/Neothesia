@@ -12,6 +12,7 @@ pub enum NavItem {
     /// Today's practice.
     Practice,
     Courses,
+    Community,
     Profile,
     Settings,
 }
@@ -26,16 +27,18 @@ impl NavItem {
             NavItem::FreePlay => E::FreePlay(song),
             NavItem::Practice => E::StartPractice,
             NavItem::Courses => E::ShowCourses,
+            NavItem::Community => E::ShowCommunity,
             NavItem::Profile => E::ShowProfile,
             NavItem::Settings => E::ShowSettings,
         }
     }
 
     /// Items shown in the header, in order.
-    pub fn header_items() -> [(NavItem, &'static str); 6] {
+    pub fn header_items() -> [(NavItem, &'static str); 7] {
         [
             (NavItem::Library, "Library"),
             (NavItem::Courses, "Courses"),
+            (NavItem::Community, "Community"),
             (NavItem::Practice, "Today's practice"),
             (NavItem::FreePlay, "Free Play"),
             (NavItem::Profile, "Profile"),
@@ -48,6 +51,14 @@ impl NavItem {
 mod nav_tests {
     use super::*;
     use crate::NeothesiaEvent as E;
+
+    #[test]
+    fn header_offers_community() {
+        let items = NavItem::header_items();
+        let courses = items.iter().position(|(n, _)| *n == NavItem::Courses).unwrap();
+        assert_eq!(items[courses + 1], (NavItem::Community, "Community"), "placed after Courses");
+        assert!(matches!(NavItem::Community.event(None), crate::NeothesiaEvent::ShowCommunity));
+    }
 
     #[test]
     fn every_header_item_opens_its_page() {

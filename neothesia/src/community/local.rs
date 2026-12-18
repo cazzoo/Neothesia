@@ -38,6 +38,7 @@ pub fn mark_downloaded(
 }
 
 /// Version downloaded last, if the item was ever downloaded.
+#[allow(dead_code)] // the list reads all versions at once; kept for single lookups and tests
 pub fn version_of(c: &Connection, kind: ItemKind, server_id: &str) -> Option<u32> {
     c.query_row(
         "SELECT version FROM community_items WHERE kind = ?1 AND server_id = ?2",

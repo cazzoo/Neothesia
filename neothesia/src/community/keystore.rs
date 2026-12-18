@@ -43,18 +43,6 @@ pub fn load() -> Option<Identity> {
     load_at(&key_path()?)
 }
 
-pub fn save(id: &Identity) -> io::Result<()> {
-    let path = key_path().ok_or_else(|| io::Error::other("no config directory"))?;
-    save_at(&path, id)
-}
-
-pub fn forget() -> io::Result<()> {
-    match key_path() {
-        Some(p) => forget_at(&p),
-        None => Ok(()),
-    }
-}
-
 /// `Identity` is not `Clone`; round-trip through the recovery code.
 pub fn duplicate(id: &Identity) -> Identity {
     Identity::from_recovery_code(&id.recovery_code()).expect("own recovery code parses")

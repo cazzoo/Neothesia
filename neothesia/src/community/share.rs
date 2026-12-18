@@ -6,6 +6,38 @@ use community_proto::ids::song_id;
 use course_model::model::{Course, NoteSource};
 use std::path::{Path, PathBuf};
 
+/// What the player chose to share from another page.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShareTarget {
+    /// A song file in the library.
+    Song(PathBuf),
+    /// One of the player's own courses, by course id.
+    Course(String),
+}
+
+/// Courses the player made themselves, with their file text. Downloaded community courses
+/// are left out.
+pub fn user_courses_in(dir: &Path) -> Vec<(Course, String)> {
+    let Ok(read) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut files: Vec<PathBuf> = read
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "ron"))
+        .collect();
+    files.sort();
+    files
+        .into_iter()
+        .filter_map(|p| {
+            let text = std::fs::read_to_string(&p).ok()?;
+            let course = course_model::parse_course(&text).ok()?;
+            (!course.id.starts_with(super::local::LOCAL_ID_PREFIX)).then_some((course, text))
+        })
+        .collect()
+}
+
+pub fn user_courses() -> Vec<(Course, String)> {
+    crate::course::loader::user_courses_dir().map(|d| user_courses_in(&d)).unwrap_or_default()
+}
+
 /// A course ready to upload: its songs (shared first) and its path-free RON text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CourseShare {
@@ -142,6 +174,20 @@ mod tests {
         let share = prepare_course_share(&course, text).unwrap();
         assert!(share.songs.is_empty());
         assert_eq!(share.ron, text);
+    }
+
+    #[test]
+    fn user_courses_skip_downloaded_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = r#"(id: "c1", title: "T", description: "d", units: [(id: "u", title: "U", lessons: [
+            (id: "l1", title: "L", instruction: "i", source: Scale(tonic: "C4", octaves: 1, hands: Both, value: 4),
+             hands: Both, tags: [], bpm: 90.0)])])"#;
+        std::fs::write(dir.path().join("mine.ron"), text).unwrap();
+        crate::community::download::install_course_in(dir.path(), "bob", text).unwrap();
+        std::fs::write(dir.path().join("broken.ron"), "nope").unwrap();
+        let mine = user_courses_in(dir.path());
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].0.id, "c1");
     }
 
     #[test]

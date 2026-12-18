@@ -10,6 +10,7 @@ pub mod song_card;
 pub mod star_rating;
 pub mod status_chip;
 pub mod storage_indicator;
+pub mod text_field;
 pub mod theme_card;
 
 pub use color_picker::ColorPicker;
@@ -27,4 +28,5 @@ pub use song_card::{SongCard, SongStatus};
 pub use star_rating::{DifficultyStars, StarRating};
 pub use status_chip::StatusChip;
 pub use storage_indicator::StorageIndicator;
+pub use text_field::TextField;
 pub use theme_card::ThemeCard;

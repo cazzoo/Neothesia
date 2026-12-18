@@ -1,4 +1,3 @@
-#![allow(dead_code)] // wired into the UI in Task 8
 #![allow(clippy::result_large_err)] // `ClientError::Api` carries the server error as is
 //! Community library, game side: a blocking client run on a worker thread, the key store,
 //! and what has been downloaded. The UI thread only talks to [`CommunityState`].

@@ -48,6 +48,8 @@ pub struct CoursesScene {
     view: View,
     scroll: f32,
     mic_only: bool,
+    /// Ids of the player's own courses (the ones that can be shared).
+    shareable: std::collections::HashSet<String>,
     pending: Option<NeothesiaEvent>,
     header: Header,
 }
@@ -65,6 +67,7 @@ impl CoursesScene {
             view: View::Courses,
             scroll: 0.0,
             mic_only: is_mic_only(&ctx.midi_input.devices()),
+            shareable: crate::community::share::user_courses().into_iter().map(|(c, _)| c.id).collect(),
             pending: None,
             header: Header::for_page(NavItem::Courses),
         }
@@ -147,6 +150,9 @@ impl CoursesScene {
             draw_rectangle(left, y, vw() - 2.0 * left, 92.0, ui::rgb(colors::SURFACE_CONTAINER));
             ui::body(&course.title, left + 20.0, y + 34.0, 24.0);
             ui::body(&course.description, left + 20.0, y + 60.0, 14.0);
+            if course.id.starts_with(crate::community::local::LOCAL_ID_PREFIX) {
+                ui::body("community", vw() - left - 160.0, y + 60.0, 14.0);
+            }
             ui::body(
                 &format!("{done}/{total} lessons"),
                 vw() - left - 160.0,
@@ -170,6 +176,14 @@ impl CoursesScene {
         if ui::button("All courses", vw() - 240.0, 40.0 + T - self.scroll, 160.0, 40.0, false, input) {
             self.view = View::Courses;
             self.scroll = 0.0;
+            return;
+        }
+        if self.shareable.contains(&course.id)
+            && ui::button("Share", vw() - 420.0, 40.0 + T - self.scroll, 160.0, 40.0, false, input)
+        {
+            self.pending = Some(NeothesiaEvent::ShareToCommunity(
+                crate::community::share::ShareTarget::Course(course.id.clone()),
+            ));
             return;
         }
         let tile_w = 120.0;

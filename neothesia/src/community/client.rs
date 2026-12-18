@@ -92,10 +92,6 @@ impl Client {
         Client { base: base.trim().trim_end_matches('/').to_string(), identity, agent, last_time: 0.into() }
     }
 
-    pub fn base(&self) -> &str {
-        &self.base
-    }
-
     pub fn identity(&self) -> Option<&Identity> {
         self.identity.as_ref()
     }

@@ -431,6 +431,29 @@ impl SongSelectedPage {
         is_hovered && mouse_pressed
     }
 
+    /// "Share to the community" under the favorites link; true when clicked.
+    /// Songs that came from the community are not offered again.
+    fn render_share_link(&self, mx: f32, my: f32, mouse_pressed: bool) -> bool {
+        let Some(song) = &self.song else { return false };
+        if crate::community::local::is_community_file(&song.file_path) {
+            return false;
+        }
+        let cta_y = self.session_config.y + self.session_config.height() + spacing::XL;
+        let btn_w = 280.0;
+        let btn_x = self.sidebar.width
+            + spacing::XL
+            + (vw() - self.sidebar.width - spacing::XL * 2.0 - btn_w) / 2.0;
+        let text = "Share to the community";
+        let y = cta_y + 60.0 + 24.0 + 30.0;
+        let w = measure_text(text, ply_fonts::body_font(), 14, 1.0).width;
+        let x = btn_x + (btn_w - w) / 2.0;
+        let hovered = mx >= x && mx <= x + w && my >= y - 12.0 && my <= y + 8.0;
+        let color = if hovered { colors::ON_SURFACE } else { colors::ON_SURFACE_VARIANT };
+        let (r, g, b) = colors::to_normalized(color);
+        ply_fonts::draw_body(text, x, y, 14.0, Color::new(r, g, b, 1.0));
+        hovered && mouse_pressed
+    }
+
     pub fn render(
         &mut self,
         mx: f32,
@@ -459,6 +482,14 @@ impl SongSelectedPage {
         if self.render_cta_section(mx, my, mouse_pressed) {
             let config = self.build_session_config();
             return SongSelectedInteraction::StartSession { config };
+        }
+
+        if self.render_share_link(mx, my, mouse_pressed)
+            && let Some(song) = &self.song
+        {
+            return SongSelectedInteraction::Navigate(crate::NeothesiaEvent::ShareToCommunity(
+                crate::community::share::ShareTarget::Song(song.file_path.clone()),
+            ));
         }
 
         let header_nav = self.header.render(mx, my, mouse_pressed);

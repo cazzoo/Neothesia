@@ -52,6 +52,10 @@ struct Input {
     pointer: egui::Pos2,
     /// Wheel movement in notches (+y is away from the user).
     wheel: egui::Vec2,
+    /// Text typed this frame (printable characters, pasted text).
+    typed: String,
+    /// Backspace presses this frame, key repeat included.
+    backspaces: usize,
     fps: f32,
 }
 
@@ -68,14 +72,24 @@ pub(super) fn capture(ctx: &egui::Context) {
             s.pressed.clear();
             s.buttons_pressed.clear();
             s.wheel = egui::Vec2::ZERO;
+            s.typed.clear();
+            s.backspaces = 0;
             for event in &i.events {
                 match event {
+                    Event::Key {
+                        key: Key::Backspace,
+                        pressed: true,
+                        ..
+                    } => s.backspaces += 1,
                     Event::Key {
                         key,
                         pressed: true,
                         repeat: false,
                         ..
                     } => s.pressed.push(*key),
+                    Event::Text(t) | Event::Paste(t) => {
+                        s.typed.extend(t.chars().filter(|c| !c.is_control()));
+                    }
                     Event::PointerButton {
                         button, pressed, ..
                     } => {
@@ -115,6 +129,16 @@ pub(super) fn capture(ctx: &egui::Context) {
 
 pub fn is_key_pressed(key: KeyCode) -> bool {
     INPUT.with_borrow(|s| s.pressed.contains(&key.to_egui()))
+}
+
+/// Printable text typed (or pasted) this frame.
+pub fn typed_text() -> String {
+    INPUT.with_borrow(|s| s.typed.clone())
+}
+
+/// Backspace presses this frame.
+pub fn backspaces() -> usize {
+    INPUT.with_borrow(|s| s.backspaces)
 }
 
 pub fn is_mouse_button_pressed(button: MouseButton) -> bool {

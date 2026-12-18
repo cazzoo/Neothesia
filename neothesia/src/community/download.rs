@@ -19,7 +19,8 @@ pub fn courses_dir_in(base: &Path) -> PathBuf {
 
 /// `<config dir>/neothesia/community/songs`.
 pub fn community_songs_dir() -> Option<PathBuf> {
-    base_dir().map(|b| songs_dir_in(&b))
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| base_dir().map(|b| songs_dir_in(&b))).clone()
 }
 
 pub fn install_song_in(dir: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
@@ -29,12 +30,6 @@ pub fn install_song_in(dir: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
         std::fs::write(&path, bytes)?;
     }
     Ok(path)
-}
-
-/// Write the song as `<sha>.mid`; a second download reuses the file.
-pub fn install_song(bytes: &[u8]) -> Result<PathBuf, String> {
-    let dir = community_songs_dir().ok_or("no config directory")?;
-    install_song_in(&dir, bytes).map_err(|e| e.to_string())
 }
 
 /// Re-id a downloaded course so it can never clash with the player's own.
@@ -61,12 +56,6 @@ pub fn install_course_in(dir: &Path, nick: &str, ron_text: &str) -> Result<PathB
     let path = dir.join(name);
     std::fs::write(&path, text).map_err(|e| e.to_string())?;
     Ok(path)
-}
-
-/// Parse, re-id and write `<config dir>/neothesia/courses/<nick>__<course id>.ron`.
-pub fn install_course(nick: &str, ron_text: &str) -> Result<PathBuf, String> {
-    let dir = base_dir().map(|b| courses_dir_in(&b)).ok_or("no config directory")?;
-    install_course_in(&dir, nick, ron_text)
 }
 
 /// Song ids a course file refers to.

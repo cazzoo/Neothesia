@@ -22,6 +22,7 @@ pub struct PlySettingsScene {
     import_rx: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
     themes_page: crate::settings::pages::ThemesPage,
     folders_page: crate::settings::pages::FoldersPage,
+    community_page: crate::settings::pages::CommunityPage,
 }
 
 impl PlySettingsScene {
@@ -44,6 +45,7 @@ impl PlySettingsScene {
             import_rx: None,
             themes_page: crate::settings::pages::ThemesPage::new(),
             folders_page: crate::settings::pages::FoldersPage::new(),
+            community_page: crate::settings::pages::CommunityPage::new(),
         }
     }
 
@@ -498,6 +500,15 @@ impl PlyScene for PlySettingsScene {
                 mouse_pressed,
                 mouse_down,
             ),
+            crate::settings::SettingsTab::Community => {
+                for response in ctx.community.poll() {
+                    self.community_page.apply(&response);
+                }
+                let clicked = mouse_pressed && mouse_y > content_y;
+                self.community_page
+                    .render(ctx, content_x, content_y, (mouse_x, mouse_y, clicked));
+                crate::settings::SettingsInteraction::None
+            }
         };
 
         self.handle_settings_interaction(ctx, interaction);
@@ -525,6 +536,7 @@ impl PlyScene for PlySettingsScene {
                 crate::settings::SettingsTab::Folders => {
                     self.folders_page.handle_scroll(mouse_wheel.1)
                 }
+                crate::settings::SettingsTab::Community => {}
             }
         }
 

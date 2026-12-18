@@ -10,6 +10,7 @@ pub enum SettingsTab {
     PianoSound,
     Themes,
     Folders,
+    Community,
 }
 
 impl SettingsTab {
@@ -22,6 +23,7 @@ impl SettingsTab {
             SettingsTab::PianoSound => "Piano sound",
             SettingsTab::Themes => "Themes",
             SettingsTab::Folders => "Library Management",
+            SettingsTab::Community => "Community",
         }
     }
 
@@ -34,6 +36,7 @@ impl SettingsTab {
             SettingsTab::PianoSound => "🎶",
             SettingsTab::Themes => "🎨",
             SettingsTab::Folders => "📚",
+            SettingsTab::Community => "🌐",
         }
     }
 
@@ -46,6 +49,7 @@ impl SettingsTab {
             SettingsTab::PianoSound,
             SettingsTab::Themes,
             SettingsTab::Folders,
+            SettingsTab::Community,
         ]
     }
 }

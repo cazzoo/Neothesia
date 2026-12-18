@@ -33,6 +33,7 @@ fn destination(event: &NeothesiaEvent) -> Option<Option<RouteKey>> {
         E::ShowCourses => Some(RouteKey::Courses(None)),
         E::StartPractice => Some(RouteKey::Practice),
         E::ShowProfile => Some(RouteKey::Profile),
+        E::ShowCommunity | E::ShareToCommunity(_) => Some(RouteKey::Community),
         E::ShowSettings => Some(RouteKey::Settings),
         E::FreePlay(_) => Some(RouteKey::FreePlay),
         E::StartSession { .. }
@@ -244,6 +245,7 @@ impl Sonicthesia {
             }
             Route::Practice => Box::new(crate::scene::courses::PracticeScene::new(ctx)),
             Route::Profile => Box::new(crate::scene::ProfileScene::new(ctx)),
+            Route::Community => Box::new(crate::scene::community::CommunityScene::new(ctx, None)),
             Route::Settings => {
                 let mut scene = PlySettingsScene::new();
                 scene.initialize(ctx);
@@ -330,6 +332,13 @@ impl Sonicthesia {
                 }
             }
             NeothesiaEvent::ShowProfile => self.open(Route::Profile),
+            NeothesiaEvent::ShowCommunity => self.open(Route::Community),
+            NeothesiaEvent::ShareToCommunity(target) => {
+                self.current_scene = Box::new(crate::scene::community::CommunityScene::new(
+                    &mut self.context,
+                    Some(target),
+                )) as Box<dyn PlyScene>;
+            }
             NeothesiaEvent::ShowMicCalibration => {
                 self.current_scene =
                     Box::new(crate::scene::MicCalibrationScene::new(&self.context)) as Box<dyn PlyScene>;

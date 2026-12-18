@@ -159,6 +159,10 @@ pub enum NeothesiaEvent {
     },
     ShowMicCalibration,
     ShowProfile,
+    /// Show the Community page.
+    ShowCommunity,
+    /// Open the Community page on the Share form for a song or course.
+    ShareToCommunity(crate::community::share::ShareTarget),
     ResumeFromSettings,
     ShowSongLibrary(Option<crate::Song>),
     ShowSongSelected {
