@@ -246,6 +246,19 @@ pub fn streak_pulse(since: f32) -> f32 {
     1.0 + 0.25 * (1.0 - since / 0.3).clamp(0.0, 1.0)
 }
 
+/// `142850` as `142,850`.
+pub fn format_score(score: u64) -> String {
+    let digits = score.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// `text` cut with an ellipsis so that `measure(result) <= max_w` (empty when even the
 /// ellipsis does not fit).
 pub fn truncate_to_width(text: &str, max_w: f32, measure: impl Fn(&str) -> f32) -> String {
@@ -461,5 +474,14 @@ mod tests {
         assert_eq!(seek_target(&[], 10.0, 1, 100.0), 12.0);
         assert_eq!(seek_target(&[], 1.0, -1, 100.0), 0.0);
         assert_eq!(seek_target(&[], 99.0, 1, 100.0), 100.0);
+    }
+
+    #[test]
+    fn format_score_groups_thousands() {
+        assert_eq!(format_score(0), "0");
+        assert_eq!(format_score(999), "999");
+        assert_eq!(format_score(1_000), "1,000");
+        assert_eq!(format_score(142_850), "142,850");
+        assert_eq!(format_score(1_234_567), "1,234,567");
     }
 }

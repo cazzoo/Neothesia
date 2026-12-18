@@ -5,13 +5,19 @@
 
 pub mod layout;
 pub mod logic;
+pub mod panels;
 pub mod widgets;
 
 use std::time::Duration;
 
 use crate::gfx::{KeyCode, is_key_pressed};
 
-use logic::{Modal, Shortcut, seek_target, shortcut_for};
+use layout::hud_layout;
+use logic::{HudFade, Modal, Shortcut, seek_target, shortcut_for};
+use panels::{Control, action_for_click, control_at, render_top};
+use widgets::Pointer;
+
+use crate::virtual_resolution::{vh, vw};
 
 /// Everything the HUD needs to know about the song each frame.
 #[derive(Default)]
@@ -90,7 +96,15 @@ const SHORTCUT_KEYS: [KeyCode; 9] = [
 ];
 
 #[derive(Default)]
-pub struct Hud {}
+pub struct Hud {
+    fade: HudFade,
+    last_pointer: Option<(f32, f32)>,
+    /// The control under the pointer and for how long (tooltips show after a short hover).
+    hover: Option<(Control, f32)>,
+}
+
+/// Hover time before a tooltip shows.
+const TOOLTIP_DELAY_SECS: f32 = 0.4;
 
 impl Hud {
     pub fn new() -> Self {
@@ -98,8 +112,25 @@ impl Hud {
     }
 
     /// Read this frame's input and return what the player asked for.
-    pub fn update(&mut self, _dt: f32, view: &HudView) -> Vec<HudAction> {
+    pub fn update(&mut self, dt: f32, view: &HudView) -> Vec<HudAction> {
         let mut actions = Vec::new();
+        let p = Pointer::now();
+        let layout = hud_layout(vw(), vh());
+
+        // Fade: any pointer movement or press wakes the HUD; pause, countdown and popovers
+        // keep it fully visible.
+        let moved = self.last_pointer.is_some_and(|(x, y)| (x - p.x).abs() + (y - p.y).abs() > 1.0);
+        self.last_pointer = Some((p.x, p.y));
+        let force_full = view.paused || view.playback_time < 0.0 || view.modal != Modal::None;
+        self.fade.update(dt, moved || p.down, force_full);
+
+        // Tooltip hover.
+        self.hover = match (control_at(&layout, p.x, p.y), self.hover) {
+            (Some(c), Some((h, t))) if c == h => Some((c, t + dt)),
+            (Some(c), _) => Some((c, 0.0)),
+            (None, _) => None,
+        };
+
         for key in SHORTCUT_KEYS {
             if !is_key_pressed(key) {
                 continue;
@@ -110,11 +141,32 @@ impl Hud {
                 actions.push(action);
             }
         }
+
+        // The pause card (drawn later) owns the clicks while it is up. With a popover open only
+        // popover buttons respond, so a click cannot change the song behind it.
+        if p.just_pressed && view.modal != Modal::Pause {
+            if let Some(action) = action_for_click(&layout, view.locked, p.x, p.y) {
+                let action = match action {
+                    HudAction::SetModal(m) if view.modal == m => HudAction::SetModal(Modal::None),
+                    other => other,
+                };
+                if view.modal == Modal::None || matches!(action, HudAction::SetModal(_)) {
+                    actions.push(action);
+                }
+            }
+        }
         actions
     }
 
-    /// Draw the HUD (nothing yet: the controls arrive in the next tasks).
-    pub fn render(&self, _view: &HudView) {}
+    /// Draw the HUD over the song.
+    pub fn render(&self, view: &HudView) {
+        let layout = hud_layout(vw(), vh());
+        let tip = self
+            .hover
+            .filter(|(_, t)| *t >= TOOLTIP_DELAY_SECS)
+            .map(|(c, _)| c);
+        render_top(&layout, view, &Pointer::now(), self.fade.alpha(), tip);
+    }
 
     /// The player is dragging the timeline (the song holds still).
     pub fn is_scrubbing(&self) -> bool {
