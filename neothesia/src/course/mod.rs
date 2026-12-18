@@ -10,7 +10,7 @@ pub mod schedule;
 
 pub use course_model::{bars, generate, model, notation, smf};
 pub use drill::{drill_lesson, lesson_song};
-pub use generate::lesson_notes;
+pub use generate::{lesson_notes, lesson_notes_with};
 pub use loader::{bundled_courses_dir, load_courses};
 pub use model::{Course, Hands, Lesson, NoteSource, Unit};
 pub use notation::parse_notation;

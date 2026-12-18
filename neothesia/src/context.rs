@@ -44,6 +44,9 @@ pub struct Context {
     /// Song library database
     pub song_library_db: SongLibraryDatabase,
 
+    /// Community library worker (network, key, downloads)
+    pub community: crate::community::CommunityState,
+
     /// Last frame timestamp
     pub frame_timestamp: std::time::Instant,
 
@@ -139,11 +142,17 @@ impl Context {
             }
         }
 
+        let config_server = config.community_server().map(str::to_owned);
         let mut ctx = Self {
             window_state,
             output_manager,
             ply_input_handler,
             config,
+            community: crate::community::CommunityState::new(
+                config_server,
+                song_library_db.path().to_path_buf(),
+                crate::community::download::base_dir(),
+            ),
             song_library_db,
             frame_timestamp: std::time::Instant::now(),
             midi_input,
@@ -181,7 +190,7 @@ impl Context {
 
         ctx.library_scan = Some(crate::song_library::BackgroundScan::start(
             ctx.song_library_db.path().to_path_buf(),
-            ctx.config.song_directories().to_vec(),
+            crate::community::scan_directories(ctx.config.song_directories().to_vec()),
         ));
 
         ctx

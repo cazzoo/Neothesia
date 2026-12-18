@@ -7,7 +7,7 @@ use super::{
 };
 use crate::context::Context;
 use crate::course::{
-    Course, Hands, Ladder, LessonProgress, Unit, Offer, RungOutcome, is_unlocked, lesson_notes, lesson_song,
+    Course, Hands, Ladder, LessonProgress, Unit, Offer, RungOutcome, is_unlocked, lesson_song,
     lesson_stars,
 };
 use crate::scene::ply_scene::PlyScene;
@@ -123,7 +123,7 @@ impl LessonScene {
         section: &crate::coach::analysis::WeakSection,
     ) -> Option<Self> {
         let lesson = crate::course::drill_lesson(song_path, section);
-        if let Err(e) = lesson_notes(&lesson) {
+        if let Err(e) = super::lesson_notes(&lesson) {
             log::error!("Cannot drill {song_path:?}: {e}");
             ctx.toast.show("This passage cannot be practiced".to_string());
             return None;
@@ -289,7 +289,7 @@ impl LessonScene {
         let lesson = s.lesson()?;
         let rung = s.ladder.current()?;
         let drill = s.drill.is_some();
-        let notes = match lesson_notes(lesson) {
+        let notes = match super::lesson_notes(lesson) {
             Ok(n) => n,
             Err(e) => {
                 log::error!("Lesson '{}' cannot be played: {e}", lesson.id);

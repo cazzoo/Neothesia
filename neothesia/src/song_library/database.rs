@@ -75,7 +75,7 @@ const RUNS_SCHEMA: &str = "
     );
 ";
 
-const CURRENT_SCHEMA_VERSION: i32 = 6;
+const CURRENT_SCHEMA_VERSION: i32 = 7;
 
 struct DatabaseConnection {
     conn: Connection,
@@ -163,6 +163,9 @@ impl DatabaseConnection {
         }
         if from_version < 6 {
             self.migrate_to_v6()?;
+        }
+        if from_version < 7 {
+            self.migrate_to_v7()?;
         }
 
         Ok(())
@@ -317,8 +320,17 @@ impl DatabaseConnection {
         Ok(())
     }
 
+    /// Songs and courses downloaded from the community server.
+    fn migrate_to_v7(&mut self) -> Result<()> {
+        self.conn.execute_batch(crate::community::local::SCHEMA)?;
+        self.conn
+            .execute("UPDATE schema_version SET version = 7", [])?;
+        Ok(())
+    }
+
     fn create_schema(&mut self) -> Result<()> {
         self.conn.execute_batch(RUNS_SCHEMA)?;
+        self.conn.execute_batch(crate::community::local::SCHEMA)?;
         self.conn.execute_batch(crate::progress::store::SCHEMA)?;
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS songs (
@@ -1022,8 +1034,9 @@ mod tests {
         assert!(has("progress_state") && has("xp_events") && has("streak_days"));
         assert!(has("challenge_state") && has("achievement_state") && has("weak_tag_snapshots") && has("song_first_play"));
         assert!(!has("achievements") && !has("challenges"));
+        assert!(has("community_items"));
         let v: i32 = c.query_row("SELECT version FROM schema_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 6);
+        assert_eq!(v, 7);
     }
 
     #[test]

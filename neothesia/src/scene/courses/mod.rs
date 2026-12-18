@@ -9,6 +9,11 @@ use midi_file::MidiNote;
 pub use course_page::{CoursesScene, PracticeScene};
 pub use lesson_scene::LessonScene;
 
+/// Render a lesson's notes; community songs resolve to the files that were downloaded.
+pub fn lesson_notes(lesson: &Lesson) -> Result<Vec<crate::course::LessonNote>, String> {
+    crate::course::lesson_notes_with(lesson, &crate::community::local::song_path)
+}
+
 /// A hit counts when it lands this close (real seconds) to the expected note.
 /// Same as the "Okay" timing window used for songs at normal speed.
 pub const HIT_WINDOW_SECS: f32 = 0.2;

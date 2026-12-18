@@ -24,6 +24,7 @@ mod render;
 mod scoring;
 mod course;
 mod coach;
+mod community;
 mod progress;
 mod effects;
 mod settings;

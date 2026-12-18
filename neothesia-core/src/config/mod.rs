@@ -54,6 +54,7 @@ impl Model {
             song_library,
             piano_theme,
             sound,
+            community_server,
         } = config;
 
         Self {
@@ -67,6 +68,7 @@ impl Model {
             song_library,
             piano_theme,
             sound: Some(sound),
+            community_server,
         }
     }
 
@@ -76,6 +78,7 @@ impl Model {
             .unwrap_or_else(|| SoundConfigV1::migrate_from(&self.synth));
         Config {
             sound,
+            community_server: self.community_server,
             playback: match self.playback {
                 PlaybackConfig::V1(v) => v,
             },
@@ -113,6 +116,7 @@ pub struct Config {
     song_library: SongLibraryConfig,
     piano_theme: PianoThemeConfig,
     sound: SoundConfigV1,
+    community_server: Option<String>,
 }
 
 impl Default for Config {
@@ -509,6 +513,15 @@ impl Config {
 
     pub fn set_lumi_brightness(&mut self, brightness: u8) {
         self.playback.lumi_brightness = brightness;
+    }
+
+    /// Address of the community server, if the player set one.
+    pub fn community_server(&self) -> Option<&str> {
+        self.community_server.as_deref()
+    }
+
+    pub fn set_community_server(&mut self, url: Option<String>) {
+        self.community_server = url.filter(|u| !u.trim().is_empty());
     }
 
     pub fn song_directories(&self) -> Vec<PathBuf> {

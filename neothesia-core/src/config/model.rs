@@ -26,6 +26,8 @@ pub struct Model {
     pub piano_theme: PianoThemeConfig,
     #[serde(default)]
     pub sound: Option<SoundConfigV1>,
+    #[serde(default)]
+    pub community_server: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]

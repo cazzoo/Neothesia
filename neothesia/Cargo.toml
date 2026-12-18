@@ -21,6 +21,10 @@ env_logger.workspace = true
 neothesia-core.workspace = true
 midi-file.workspace = true
 course-model.workspace = true
+community-proto.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+data-encoding = "2"
+sha2 = "0.10"
 midly.workspace = true
 ron.workspace = true
 midi-io.workspace = true
@@ -61,3 +65,6 @@ embed-resource.workspace = true
 lumi = { workspace = true, features = ["sim"] }
 devices = { workspace = true, features = ["fake"] }
 tempfile = "3"
+community-server = { path = "../community-server" }
+tokio = { version = "1", features = ["rt-multi-thread", "net"] }
+axum = "0.8"
