@@ -120,6 +120,8 @@ pub struct PlyPlayingScene {
     looper_end: f32,
     wait_mode: bool,
     waiting_for_notes: std::collections::HashSet<u8>,
+    /// Wait mode: notes the player already hit that are still sounding.
+    wait_satisfied: std::collections::HashSet<u8>,
 
     // Cached song duration
     song_length: f32,
@@ -212,6 +214,7 @@ impl PlyPlayingScene {
             looper_end: 0.0,
             wait_mode: playback.wait_mode,
             waiting_for_notes: std::collections::HashSet::new(),
+            wait_satisfied: std::collections::HashSet::new(),
             song_length,
             lead_in,
             active_waterfall_notes: std::collections::HashSet::new(),
@@ -418,6 +421,7 @@ impl PlyPlayingScene {
         self.activity = Default::default();
         self.feedback = Feedback::default();
         self.waiting_for_notes.clear();
+        self.wait_satisfied.clear();
         self.lumi_flashes.clear();
         self.effects = EffectsManager::new();
     }
@@ -473,6 +477,7 @@ impl PlyPlayingScene {
                 self.song.config.wait_mode = self.wait_mode;
                 if !self.wait_mode {
                     self.waiting_for_notes.clear();
+                    self.wait_satisfied.clear();
                 }
             }
             HudAction::ToggleLoop if !locked => {
@@ -718,7 +723,7 @@ impl PlyPlayingScene {
     }
 
     fn process_note_hit(&mut self, pressed_note: u8, time_offset_secs: f64) {
-        self.waiting_for_notes.remove(&pressed_note);
+        logic::wait_note_hit(&mut self.waiting_for_notes, &mut self.wait_satisfied, pressed_note);
         let t = self.playback_time + (time_offset_secs * self.speed_multiplier() as f64) as f32;
         self.presses.push((pressed_note, t));
         self.activity.note_on();
@@ -1014,12 +1019,12 @@ impl PlyPlayingScene {
                         Some(l) => waterfall.get_active_notes_where(|n| l.play.is_scored(n)),
                         None => waterfall.get_active_notes(),
                     };
-                    for (note, _) in &active {
-                        if !self.waiting_for_notes.contains(note) && !excused_range(*note) {
-                            self.waiting_for_notes.insert(*note);
-                        }
-                    }
-                    !self.waiting_for_notes.is_empty()
+                    let due: Vec<u8> = active
+                        .iter()
+                        .map(|(note, _)| *note)
+                        .filter(|note| !excused_range(*note))
+                        .collect();
+                    logic::wait_blocked(&mut self.waiting_for_notes, &mut self.wait_satisfied, &due)
                 } else {
                     false
                 }

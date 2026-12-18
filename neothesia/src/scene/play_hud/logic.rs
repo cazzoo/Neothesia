@@ -232,6 +232,27 @@ pub fn release_game_notes(active: &mut HashSet<u8>) -> Vec<u8> {
     notes
 }
 
+/// Wait mode, one frame: `active` are the notes due now. Notes the player already hit stay
+/// quiet while they sound (`satisfied`); the rest are waited for. Returns whether the song must
+/// hold still. Notes that are no longer due (after a seek) stop holding it.
+pub fn wait_blocked(waiting: &mut HashSet<u8>, satisfied: &mut HashSet<u8>, active: &[u8]) -> bool {
+    satisfied.retain(|n| active.contains(n));
+    waiting.retain(|n| active.contains(n));
+    for n in active {
+        if !satisfied.contains(n) {
+            waiting.insert(*n);
+        }
+    }
+    !waiting.is_empty()
+}
+
+/// The player pressed `note`: if the song was waiting for it, it is satisfied until it ends.
+pub fn wait_note_hit(waiting: &mut HashSet<u8>, satisfied: &mut HashSet<u8>, note: u8) {
+    if waiting.remove(&note) {
+        satisfied.insert(note);
+    }
+}
+
 /// Hit label at `age` seconds: (rise in px, opacity, scale). Pops in, floats up, fades out.
 pub fn label_pose(age: f32) -> (f32, f32, f32) {
     let p = (age / LABEL_LIFE_SECS).clamp(0.0, 1.0);
@@ -277,6 +298,45 @@ pub fn truncate_to_width(text: &str, max_w: f32, measure: impl Fn(&str) -> f32) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wait_releases_once_the_notes_are_hit() {
+        let (mut waiting, mut satisfied) = (HashSet::new(), HashSet::new());
+        assert!(wait_blocked(&mut waiting, &mut satisfied, &[60]), "a note is due");
+        wait_note_hit(&mut waiting, &mut satisfied, 60);
+        assert!(
+            !wait_blocked(&mut waiting, &mut satisfied, &[60]),
+            "the hit note is still sounding but must not hold the song again"
+        );
+        assert!(!wait_blocked(&mut waiting, &mut satisfied, &[]), "note over");
+        assert!(wait_blocked(&mut waiting, &mut satisfied, &[60]), "the next note on that key waits again");
+    }
+
+    #[test]
+    fn wait_holds_a_chord_until_every_note_is_hit() {
+        let (mut waiting, mut satisfied) = (HashSet::new(), HashSet::new());
+        assert!(wait_blocked(&mut waiting, &mut satisfied, &[60, 64]));
+        wait_note_hit(&mut waiting, &mut satisfied, 60);
+        assert!(wait_blocked(&mut waiting, &mut satisfied, &[60, 64]), "64 is still due");
+        wait_note_hit(&mut waiting, &mut satisfied, 64);
+        assert!(!wait_blocked(&mut waiting, &mut satisfied, &[60, 64]));
+    }
+
+    #[test]
+    fn wait_forgets_notes_that_are_gone_after_a_seek() {
+        let (mut waiting, mut satisfied) = (HashSet::new(), HashSet::new());
+        assert!(wait_blocked(&mut waiting, &mut satisfied, &[60]));
+        assert!(!wait_blocked(&mut waiting, &mut satisfied, &[]), "nothing is due at the new position");
+        assert!(waiting.is_empty());
+    }
+
+    #[test]
+    fn a_press_nobody_waited_for_does_not_pre_satisfy_a_note() {
+        let (mut waiting, mut satisfied) = (HashSet::new(), HashSet::new());
+        wait_note_hit(&mut waiting, &mut satisfied, 60);
+        assert!(satisfied.is_empty());
+        assert!(wait_blocked(&mut waiting, &mut satisfied, &[60]));
+    }
+
     use super::*;
 
     fn bars(n: usize, len: f32) -> Vec<Duration> {
