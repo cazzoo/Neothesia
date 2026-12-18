@@ -82,6 +82,15 @@ impl Transform {
     pub fn invert(&self, p: Pos2) -> (f32, f32) {
         ((p.x - self.offset.x) / self.scale, (p.y - self.offset.y) / self.scale)
     }
+
+    /// The same mapping moved by `dx`, `dy` drawing units: for screen shake, which moves
+    /// what is painted but never the pointer mapping.
+    pub fn shaken(&self, dx: f32, dy: f32) -> Transform {
+        Transform {
+            scale: self.scale,
+            offset: self.offset + evec2(dx * self.scale, dy * self.scale),
+        }
+    }
 }
 
 struct Frame {
@@ -252,6 +261,33 @@ pub fn draw_rectangle_lines(x: f32, y: f32, w: f32, h: f32, thickness: f32, colo
     });
 }
 
+fn corner(t: &Transform, radius: f32) -> egui::CornerRadius {
+    egui::CornerRadius::same((radius * t.scale).round().clamp(0.0, 255.0) as u8)
+}
+
+/// A filled rectangle with rounded corners (`radius` in drawing units).
+pub fn draw_rounded_rectangle(x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color) {
+    if w <= 0.0 || h <= 0.0 || color.a <= 0.0 {
+        return;
+    }
+    paint(|t, s| s.push(Shape::rect_filled(rect(t, x, y, w, h), corner(t, radius), color.to_egui())));
+}
+
+/// A rounded outline drawn inside the rectangle.
+pub fn draw_rounded_rectangle_lines(x: f32, y: f32, w: f32, h: f32, radius: f32, thickness: f32, color: Color) {
+    if w <= 0.0 || h <= 0.0 || color.a <= 0.0 {
+        return;
+    }
+    paint(|t, s| {
+        s.push(Shape::rect_stroke(
+            rect(t, x, y, w, h),
+            corner(t, radius),
+            Stroke::new(thickness * t.scale, color.to_egui()),
+            egui::StrokeKind::Inside,
+        ))
+    });
+}
+
 pub fn draw_circle(x: f32, y: f32, r: f32, color: Color) {
     if r <= 0.0 || color.a <= 0.0 {
         return;
@@ -356,5 +392,48 @@ mod tests {
         draw_rectangle(0.0, 0.0, 10.0, 10.0, WHITE);
         draw_text("hi", 0.0, 0.0, 20.0, WHITE);
         assert_eq!(screen_width(), VIRTUAL_W);
+    }
+
+    #[test]
+    fn shaken_moves_drawing_not_input() {
+        let t = Transform::letterbox(Rect::from_min_size(Pos2::ZERO, evec2(960.0, 540.0)));
+        let s = t.shaken(3.0, -2.0);
+        assert_eq!(s.scale, t.scale);
+        let moved = s.apply(10.0, 10.0);
+        let expected = t.apply(13.0, 8.0);
+        assert!((moved.x - expected.x).abs() < 1e-4 && (moved.y - expected.y).abs() < 1e-4);
+        // The unshaken transform still maps the same point as before.
+        assert_eq!(t.invert(t.apply(10.0, 10.0)), (10.0, 10.0));
+    }
+
+    #[test]
+    fn rounded_rectangle_draws_a_rect_with_corner_radius() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, evec2(960.0, 540.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            begin_frame(ui.ctx());
+            set_virtual_camera();
+            draw_rounded_rectangle(0.0, 0.0, 100.0, 100.0, 10.0, WHITE);
+            draw_rounded_rectangle_lines(0.0, 0.0, 100.0, 100.0, 10.0, 2.0, WHITE);
+            draw_rounded_rectangle(0.0, 0.0, 0.0, 100.0, 10.0, WHITE);
+            end_frame();
+        });
+        out.textures_delta.clear();
+        let rects: Vec<&egui::epaint::RectShape> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Rect(r) => Some(r),
+                _ => None,
+            })
+            .collect();
+        // Filled + outline; the zero-width one is skipped.
+        assert_eq!(rects.len(), 2);
+        // Half-size window: 10 virtual px is 5 points.
+        assert_eq!(rects[0].corner_radius, egui::CornerRadius::same(5));
+        assert_eq!(rects[1].corner_radius, egui::CornerRadius::same(5));
     }
 }

@@ -13,6 +13,11 @@ pub enum KeyCode {
     Down,
     F3,
     R,
+    Left,
+    Right,
+    L,
+    W,
+    M,
 }
 
 impl KeyCode {
@@ -25,6 +30,11 @@ impl KeyCode {
             KeyCode::Down => Key::ArrowDown,
             KeyCode::F3 => Key::F3,
             KeyCode::R => Key::R,
+            KeyCode::Left => Key::ArrowLeft,
+            KeyCode::Right => Key::ArrowRight,
+            KeyCode::L => Key::L,
+            KeyCode::W => Key::W,
+            KeyCode::M => Key::M,
         }
     }
 }
@@ -161,4 +171,18 @@ pub fn mouse_wheel() -> (f32, f32) {
 
 pub fn get_fps() -> i32 {
     INPUT.with_borrow(|s| s.fps.round() as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_keys_map_to_egui() {
+        assert_eq!(KeyCode::Left.to_egui(), Key::ArrowLeft);
+        assert_eq!(KeyCode::Right.to_egui(), Key::ArrowRight);
+        assert_eq!(KeyCode::L.to_egui(), Key::L);
+        assert_eq!(KeyCode::W.to_egui(), Key::W);
+        assert_eq!(KeyCode::M.to_egui(), Key::M);
+    }
 }
