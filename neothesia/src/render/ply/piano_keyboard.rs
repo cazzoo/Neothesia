@@ -1446,6 +1446,15 @@ impl PianoKeyboardRenderer {
         &self.layout
     }
 
+    /// Where a hit label for `note` goes: the key's centre x and the keyboard's top y, in
+    /// virtual coordinates. `None` for a note outside the keyboard's range.
+    pub fn key_anchor(&self, note: u8) -> Option<(f32, f32)> {
+        self.keys
+            .iter()
+            .find(|k| k.note == note)
+            .map(|k| (k.x + k.width / 2.0, self.position.1))
+    }
+
     /// Get current position
     pub fn position(&self) -> (f32, f32) {
         self.position

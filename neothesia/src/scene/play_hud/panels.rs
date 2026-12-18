@@ -139,7 +139,7 @@ fn draw_score_card(c: Rect, view: &HudView) {
     draw_headline(&text, c.x + 24.0, c.y + 88.0, size, token(colors::PRIMARY, 1.0));
 
     draw_body("STREAK", c.x + 24.0, c.y + 114.0, 10.0, label);
-    draw_headline(&format!("x{}", view.streak), c.x + 24.0, c.y + 138.0, 22.0, token(colors::SECONDARY, 1.0));
+    draw_headline(&format!("x{}", view.streak), c.x + 24.0, c.y + 138.0, 22.0 * view.streak_scale.max(1.0), token(colors::SECONDARY, 1.0));
     draw_body("ACCURACY", c.x + 150.0, c.y + 114.0, 10.0, label);
     draw_headline(&format!("{:.1}%", view.accuracy), c.x + 150.0, c.y + 138.0, 22.0, token(colors::TERTIARY, 1.0));
 }

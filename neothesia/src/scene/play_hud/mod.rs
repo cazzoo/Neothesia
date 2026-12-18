@@ -3,6 +3,7 @@
 //! `PlyPlayingScene` keeps playback, scoring and MIDI; it hands this module a
 //! [`HudView`] each frame and applies the [`HudAction`]s it returns.
 
+pub mod feedback;
 pub mod layout;
 pub mod logic;
 pub mod overlays;
@@ -44,6 +45,8 @@ pub struct HudView<'a> {
     pub subtitle: &'a str,
     pub score: u64,
     pub streak: u32,
+    /// Scale of the streak number (pulses when it grows; 0 means unset).
+    pub streak_scale: f32,
     pub accuracy: f32,
     pub measures: &'a [Duration],
     /// Notes the song is waiting for in wait mode.

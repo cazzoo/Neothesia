@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use crate::render::ply::PianoKeyboardRenderer;
 use crate::scene::play_hud::logic::{self, Modal};
+use crate::scene::play_hud::feedback::Feedback;
 use crate::scene::play_hud::{Hud, HudAction, HudView};
 use crate::ui::components::{Header, NavItem};
 use crate::virtual_resolution::{vh, vmouse, vw};
@@ -129,7 +130,7 @@ pub struct PlyPlayingScene {
 
     live_score: LiveScoreTracker,
     effects: EffectsManager,
-    last_timing_quality: Option<TimingQuality>,
+    feedback: Feedback,
 
     // LUMI hints: key flashes `(note, correct, until)` in song time, the LUMI's key range
     // when out-of-range notes are excused, and what the range overlay shows.
@@ -216,7 +217,7 @@ impl PlyPlayingScene {
             active_waterfall_notes: std::collections::HashSet::new(),
             live_score: LiveScoreTracker::new().with_total_notes(total_notes_in_song),
             effects: EffectsManager::new(),
-            last_timing_quality: None,
+            feedback: Feedback::default(),
             lumi_flashes: Vec::new(),
             lumi_excuse_range: None,
             lumi_overlay: (None, None, None),
@@ -366,6 +367,7 @@ impl PlyPlayingScene {
                 .map_or("MIDI Performance", |l| l.play.label.as_str()),
             score: self.live_score.score(),
             streak: self.live_score.streak().current(),
+            streak_scale: self.feedback.streak_scale(),
             accuracy: self.live_score.accuracy() as f32,
             measures: &self.song.file.measures,
             waiting_notes: waiting,
@@ -414,7 +416,7 @@ impl PlyPlayingScene {
         self.run_disturbed = false;
         self.run_reported = false;
         self.activity = Default::default();
-        self.last_timing_quality = None;
+        self.feedback = Feedback::default();
         self.waiting_for_notes.clear();
         self.lumi_flashes.clear();
         self.effects = EffectsManager::new();
@@ -733,7 +735,9 @@ impl PlyPlayingScene {
             let quality = TimingQuality::from_delta(delta);
             self.lumi_flashes.push((pressed_note, quality != TimingQuality::Miss, until));
             let (_, milestone) = self.live_score.on_note_hit(quality);
-            self.last_timing_quality = Some(quality);
+            if let Some(anchor) = self.piano_keyboard.key_anchor(pressed_note) {
+                self.feedback.push_hit(quality, anchor);
+            }
 
             match quality {
                 TimingQuality::Miss => {
@@ -842,54 +846,6 @@ impl PlyPlayingScene {
             good_count: result.good_count,
             okay_count: result.okay_count,
             summary: Default::default(),
-        }
-    }
-
-    /// Render latest timing quality feedback on top-right
-    fn render_timing_feedback(&self) {
-        if let Some(quality) = &self.last_timing_quality {
-            let (text, color) = match quality {
-                TimingQuality::Perfect => ("PERFECT", Color::new(1.0, 0.843, 0.0, 1.0)), // Gold
-                TimingQuality::Good => ("GOOD", Color::new(0.0, 1.0, 0.0, 1.0)),         // Green
-                TimingQuality::Okay => ("OKAY", Color::new(0.0, 0.533, 1.0, 1.0)),       // Blue
-                TimingQuality::Miss => ("MISS", Color::new(1.0, 0.0, 0.0, 1.0)),         // Red
-            };
-
-            let screen_w = vw();
-            let panel_y = 112.0;
-            let panel_x = screen_w - 200.0;
-            let panel_w = 160.0;
-            let panel_h = 80.0;
-
-            // Background panel
-            draw_rectangle(
-                panel_x,
-                panel_y,
-                panel_w,
-                panel_h,
-                Color::new(0.098, 0.098, 0.122, 0.85), // surface_container at 85% opacity
-            );
-
-            // Right accent border (colored by quality)
-            draw_rectangle(panel_x + panel_w - 3.0, panel_y, 3.0, panel_h, color);
-
-            // "LAST NOTE" label
-            crate::scene::ply_fonts::draw_label(
-                "LAST NOTE",
-                panel_x + 12.0,
-                panel_y + 20.0,
-                10.0,
-                Self::COLOR_ON_SURFACE_VARIANT,
-            );
-
-            // Quality text (large, colored)
-            crate::scene::ply_fonts::draw_headline(
-                text,
-                panel_x + 12.0,
-                panel_y + 55.0,
-                28.0,
-                color,
-            );
         }
     }
 
@@ -1201,6 +1157,8 @@ impl PlyPlayingScene {
         self.mouse_was_pressed = mouse_down;
 
         self.effects.update(delta);
+        self.feedback.update(dt);
+        self.feedback.note_streak(self.live_score.streak().current());
         self.feed_lumi(ctx);
 
         if !self.paused && !self.looper_active && self.playback_time >= self.song_length {
@@ -1340,6 +1298,10 @@ impl PlyScene for PlyPlayingScene {
     fn render(&mut self, _ctx: &mut Context) {
         clear_background(Self::COLOR_BACKGROUND);
 
+        // A few pixels of shake on the song only; the HUD stays steady and so does the pointer.
+        let (shake_x, shake_y) = self.effects.shake().offset();
+        crate::gfx::set_shake(shake_x * 5.0, shake_y * 5.0);
+
         if let Some(waterfall) = &mut self.waterfall {
             let sw = vw();
             let sh = vh();
@@ -1348,8 +1310,15 @@ impl PlyScene for PlyPlayingScene {
         self.piano_keyboard.render();
         let (range, shift, hint) = self.lumi_overlay;
         self.piano_keyboard.render_lumi_range(range, shift, hint);
+        self.feedback.render();
 
-        self.render_timing_feedback();
+        // Milestone flash: a tint over the song.
+        let (r, g, b, a) = self.effects.flash().color();
+        if a > 0.0 {
+            draw_rectangle(0.0, 0.0, vw(), vh(), Color::new(r, g, b, a * 0.3));
+        }
+
+        crate::gfx::set_shake(0.0, 0.0);
         let view = self.hud_view();
         self.hud.render(&view);
     }

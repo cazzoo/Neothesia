@@ -98,6 +98,8 @@ struct Frame {
     screen: Rect,
     transform: Transform,
     virtual_on: bool,
+    /// Screen shake in virtual-canvas units: moves what is painted, never the pointer mapping.
+    shake: (f32, f32),
     /// Shapes outside this rectangle (egui points) are cut off.
     clip: Rect,
     /// Shapes drawn since the clip last changed.
@@ -137,6 +139,7 @@ pub fn begin_frame(ctx: &egui::Context) {
             screen,
             transform: Transform::letterbox(screen),
             virtual_on: false,
+            shake: (0.0, 0.0),
             clip: screen,
             shapes: Vec::with_capacity(f.as_ref().map_or(1024, |f| f.shapes.capacity())),
         })
@@ -158,7 +161,7 @@ pub fn set_clip(x: f32, y: f32, w: f32, h: f32) {
     with_frame(|f| {
         f.flush();
         let t = if f.virtual_on {
-            f.transform
+            f.transform.shaken(f.shake.0, f.shake.1)
         } else {
             Transform::IDENTITY
         };
@@ -177,6 +180,15 @@ pub fn clear_clip() {
 /// Draw in the virtual 1920×1080 canvas (letterboxed into the window).
 pub fn set_virtual_camera() {
     with_frame(|f| f.virtual_on = true);
+}
+
+/// Shift everything painted from now on by `dx`, `dy` virtual px (screen shake). Reset every
+/// frame; [`virtual_transform`] and so the pointer mapping stay put.
+pub fn set_shake(dx: f32, dy: f32) {
+    with_frame(|f| {
+        f.flush();
+        f.shake = (dx, dy);
+    });
 }
 
 /// Draw in window coordinates (egui points).
@@ -220,7 +232,7 @@ fn with_frame(draw: impl FnOnce(&mut Frame)) {
 fn paint(draw: impl FnOnce(&Transform, &mut Vec<Shape>)) {
     with_frame(|f| {
         let t = if f.virtual_on {
-            f.transform
+            f.transform.shaken(f.shake.0, f.shake.1)
         } else {
             Transform::IDENTITY
         };
@@ -404,6 +416,40 @@ mod tests {
         assert!((moved.x - expected.x).abs() < 1e-4 && (moved.y - expected.y).abs() < 1e-4);
         // The unshaken transform still maps the same point as before.
         assert_eq!(t.invert(t.apply(10.0, 10.0)), (10.0, 10.0));
+    }
+
+    #[test]
+    fn set_shake_moves_painting_but_not_the_pointer_mapping() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, evec2(960.0, 540.0))),
+            ..Default::default()
+        };
+        let mut mapping = (Transform::IDENTITY, Transform::IDENTITY);
+        let mut out = ctx.run_ui(input, |ui| {
+            begin_frame(ui.ctx());
+            set_virtual_camera();
+            mapping.0 = virtual_transform();
+            draw_rectangle(100.0, 100.0, 50.0, 50.0, WHITE);
+            set_shake(8.0, -4.0);
+            mapping.1 = virtual_transform();
+            draw_rectangle(100.0, 100.0, 50.0, 50.0, WHITE);
+            end_frame();
+        });
+        out.textures_delta.clear();
+        assert_eq!(mapping.0, mapping.1, "input mapping must not move with the shake");
+        let rects: Vec<Rect> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Rect(r) => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rects.len(), 2);
+        // Half-size window: 8 virtual px right is 4 points, 4 up is 2 points.
+        assert!((rects[1].min.x - rects[0].min.x - 4.0).abs() < 0.01);
+        assert!((rects[1].min.y - rects[0].min.y + 2.0).abs() < 0.01);
     }
 
     #[test]
