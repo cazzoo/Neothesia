@@ -6,6 +6,7 @@ pub mod db;
 pub mod error;
 pub mod limits;
 pub mod routes;
+pub mod validate;
 
 use axum::Router;
 use config::Config;

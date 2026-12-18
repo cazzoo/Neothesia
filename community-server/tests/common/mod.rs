@@ -116,3 +116,55 @@ impl TestApp {
         id
     }
 }
+
+/// A tiny valid MIDI file; `pitch` makes distinct files.
+pub fn midi(pitch: u8) -> Vec<u8> {
+    use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
+    let ticks = midly::num::u15::new(480);
+    let mut smf = Smf::new(Header::new(Format::SingleTrack, Timing::Metrical(ticks)));
+    let ev = |delta: u32, kind| TrackEvent { delta: delta.into(), kind };
+    smf.tracks.push(vec![
+        ev(0, TrackEventKind::Meta(MetaMessage::Tempo(500_000.into()))),
+        ev(0, TrackEventKind::Midi { channel: 0.into(), message: MidiMessage::NoteOn { key: pitch.into(), vel: 90.into() } }),
+        ev(480, TrackEventKind::Midi { channel: 0.into(), message: MidiMessage::NoteOff { key: pitch.into(), vel: 0.into() } }),
+        ev(0, TrackEventKind::Meta(MetaMessage::EndOfTrack)),
+    ]);
+    let mut out = Vec::new();
+    smf.write_std(&mut out).unwrap();
+    out
+}
+
+pub fn multipart(meta: &serde_json::Value, file: &[u8]) -> (String, Vec<u8>) {
+    let b = "XBOUNDARYX";
+    let mut body = Vec::new();
+    body.extend(format!("--{b}\r\nContent-Disposition: form-data; name=\"meta\"\r\nContent-Type: application/json\r\n\r\n{meta}\r\n").into_bytes());
+    body.extend(format!("--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f\"\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes());
+    body.extend(file);
+    body.extend(format!("\r\n--{b}--\r\n").into_bytes());
+    (format!("multipart/form-data; boundary={b}"), body)
+}
+
+pub fn meta(title: &str, rights: bool) -> serde_json::Value {
+    serde_json::json!({"title": title, "subtitle": "Artist", "difficulty": 2, "tags": ["easy"], "rights_confirmed": rights})
+}
+
+pub fn course_ron(id: &str, source: &str) -> String {
+    format!(
+        r#"(id: "{id}", title: "T", description: "d", units: [(id: "u", title: "U", lessons: [(
+            id: "{id}.l1", title: "L", instruction: "i", source: {source}, hands: Both, tags: [], bpm: 90.0)])])"#
+    )
+}
+
+impl TestApp {
+    pub async fn share(&self, kind: &str, id: &Identity, meta: &serde_json::Value, file: &[u8]) -> (StatusCode, serde_json::Value) {
+        self.advance(1);
+        let (ct, body) = multipart(meta, file);
+        let (s, b) = self.raw("POST", &format!("/v1/{kind}"), Some(id), None, Some(&ct), body, [10, 0, 0, 2]).await;
+        (s, serde_json::from_slice(&b).unwrap_or(serde_json::Value::Null))
+    }
+
+    pub async fn get_json(&self, path: &str) -> (StatusCode, serde_json::Value) {
+        let (s, b) = self.call("GET", path, None, vec![]).await;
+        (s, serde_json::from_slice(&b).unwrap_or(serde_json::Value::Null))
+    }
+}
