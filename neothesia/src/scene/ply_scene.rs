@@ -1,10 +1,10 @@
-//! PLY-specific scene implementations for Macroquad rendering
+//! Scene implementations: playing, Free Play and the score screen.
 //!
 //! This module provides PLY rendering implementations of all scenes,
-//! adapted from the WGPU versions to work with MacroquadContext.
+//! adapted from the WGPU versions to work with Context.
 
 use crate::{
-    context_macroquad::MacroquadContext,
+    context::Context,
     effects::{EffectsManager, ScreenFlash, ScreenShake},
     scoring::{LiveScoreTracker, StreakMilestone, TimingQuality},
     settings::SettingsPage,
@@ -14,726 +14,62 @@ use crate::{
 };
 use std::time::Duration;
 
-use crate::input_stubs::{ElementType, FocusableElement, InputPriority, UnifiedInputManager};
 use crate::render::ply::PianoKeyboardRenderer;
+use crate::scene::play_hud::logic::{self, Modal};
+use crate::scene::play_hud::feedback::Feedback;
+use crate::scene::play_hud::{Hud, HudAction, HudView};
 use crate::ui::components::{Header, NavItem};
 use crate::virtual_resolution::{vh, vmouse, vw};
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::config::Config;
 use neothesia_core::design::{colors, spacing};
 use piano_layout::KeyboardLayout;
 
 const SIDEBAR_WIDTH: f32 = 256.0;
-fn song_entry_from_song(song: &Song) -> crate::song_library::SongEntry {
-    crate::song_library::SongEntry {
-        id: song.song_id.unwrap_or(0),
-        file_path: std::path::PathBuf::from(&song.file.name),
-        name: song.file.name.clone(),
-        difficulty: 5,
-        duration_secs: 300,
-        track_count: song.file.tracks.len(),
-        play_count: 0,
-        last_score: None,
-        best_score: None,
-        last_played_at: None,
-        created_at: chrono::Utc::now(),
-        genre: Some("Classical".to_string()),
-        labels: Vec::new(),
-    }
-}
-
 /// PLY-specific scene trait
 pub trait PlyScene {
     /// Update the scene logic
-    fn update(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent>;
+    fn update(&mut self, ctx: &mut Context, delta: Duration) -> Option<NeothesiaEvent>;
 
-    /// Render the scene using PLY/Macroquad
-    fn render(&mut self, ctx: &mut MacroquadContext);
+    /// Render the scene (see `crate::gfx`).
+    fn render(&mut self, ctx: &mut Context);
 
     /// Handle MIDI input events (for visual feedback on virtual piano)
     fn handle_midi_event(&mut self, _channel: u8, _message: &midi_file::midly::MidiMessage) {
         log::debug!("[SCENE-MIDI] Default (no-op) handler called - scene has no MIDI override");
     }
-}
 
-/// PLY Menu Scene
-pub struct PlyMenuScene {
-    song: Option<Song>,
-    input_manager: UnifiedInputManager,
-}
-
-impl PlyMenuScene {
-    pub fn new(song: Option<Song>) -> Self {
-        let mut input_manager = UnifiedInputManager::new();
-
-        // Initialize cursor visibility callback
-        input_manager
-            .focus()
-            .priority()
-            .set_cursor_visibility_callback(Box::new(|visible| {
-                if visible {
-                    macroquad::input::show_mouse(true);
-                } else {
-                    macroquad::input::show_mouse(false);
-                }
-            }));
-
-        // Register menu options as focusable elements
-        // Options: Play Song (only if song), Free Play, Song Library, Settings, Exit
-        let menu_options = if song.is_some() {
-            vec![
-                ("menu_play".to_string(), "Play Song".to_string()),
-                ("menu_freeplay".to_string(), "Free Play".to_string()),
-                ("menu_library".to_string(), "Song Library".to_string()),
-                ("menu_settings".to_string(), "Settings".to_string()),
-                ("menu_exit".to_string(), "Exit".to_string()),
-            ]
-        } else {
-            vec![
-                ("menu_freeplay".to_string(), "Free Play".to_string()),
-                ("menu_library".to_string(), "Song Library".to_string()),
-                ("menu_settings".to_string(), "Settings".to_string()),
-                ("menu_exit".to_string(), "Exit".to_string()),
-            ]
-        };
-
-        for (i, (id, label)) in menu_options.into_iter().enumerate() {
-            input_manager.focus().register_element(FocusableElement {
-                id,
-                label,
-                element_type: ElementType::Button,
-                position: (0.0, 0.0), // Will be updated in render()
-                size: (200.0, 40.0),
-                focusable: true,
-            });
-        }
-
-        // Focus first element initially
-        let first_id = input_manager
-            .focus()
-            .elements()
-            .first()
-            .map(|e| e.id.clone());
-        if let Some(id) = first_id {
-            input_manager.focus().set_focus(&id);
-        }
-
-        Self {
-            song,
-            input_manager,
-        }
-    }
-}
-
-impl PlyMenuScene {
-    /// Get the index of the currently focused option
-    fn focused_index(&self) -> Option<usize> {
-        // Use the immutable accessor from UnifiedInputManager
-        self.input_manager.focused_index()
+    /// Like `handle_midi_event`, with a time offset (seconds, usually <= 0) to add to the
+    /// hit's timestamp. Scenes that do not score hits ignore the offset.
+    fn handle_midi_event_at(
+        &mut self,
+        channel: u8,
+        message: &midi_file::midly::MidiMessage,
+        _time_offset_secs: f64,
+    ) {
+        self.handle_midi_event(channel, message);
     }
 
-    /// Activate the currently focused option
-    fn activate_focused(&mut self, ctx: &mut MacroquadContext) -> Option<NeothesiaEvent> {
-        if let Some(focused) = self.input_manager.focus().focused_element() {
-            let has_song = self.song.is_some();
+    /// Called when the background library scan has finished
+    fn on_library_updated(&mut self, _ctx: &mut Context) {}
 
-            match focused.id.as_str() {
-                "menu_play" => {
-                    if has_song {
-                        if let Some(song) = self.song.take() {
-                            // Check if we should resume playback
-                            if let Some(resume_time) = ctx.resume_playback_time.take() {
-                                return Some(NeothesiaEvent::ResumePlay(song, resume_time));
-                            }
-                            return Some(NeothesiaEvent::StartSession {
-                                song,
-                                config: crate::common::SessionConfig::default(),
-                            });
-                        }
-                    }
-                }
-                "menu_freeplay" => {
-                    ctx.resume_playback_time = None;
-                    return Some(NeothesiaEvent::FreePlay(self.song.take()));
-                }
-                "menu_library" => {
-                    ctx.resume_playback_time = None;
-                    return Some(NeothesiaEvent::ShowSongLibrary(self.song.take()));
-                }
-                "menu_settings" => {
-                    return Some(NeothesiaEvent::ShowSettings);
-                }
-                "menu_exit" => {
-                    return Some(NeothesiaEvent::Exit);
-                }
-                _ => {}
-            }
-        }
-        None
-    }
-}
-
-impl PlyScene for PlyMenuScene {
-    fn update(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent> {
-        use macroquad::prelude::*;
-
-        // Update unified input manager
-        self.input_manager.update(delta.as_secs_f64());
-
-        // Handle keyboard input - set keyboard priority when navigating
-        if is_key_pressed(KeyCode::Escape) {
-            return Some(NeothesiaEvent::Exit);
-        }
-
-        if is_key_pressed(KeyCode::Up) {
-            // Set keyboard priority when using arrow keys
-            self.input_manager
-                .focus()
-                .priority()
-                .set_keyboard_priority();
-            self.input_manager.focus().focus_previous();
-        }
-
-        if is_key_pressed(KeyCode::Down) {
-            // Set keyboard priority when using arrow keys
-            self.input_manager
-                .focus()
-                .priority()
-                .set_keyboard_priority();
-            self.input_manager.focus().focus_next();
-        }
-
-        if is_key_pressed(KeyCode::Enter) {
-            // Set keyboard priority when activating
-            self.input_manager
-                .focus()
-                .priority()
-                .set_keyboard_priority();
-            return self.activate_focused(ctx);
-        }
-
-        if is_key_pressed(KeyCode::S) {
-            return Some(NeothesiaEvent::ShowSettings);
-        }
-
-        // Handle mouse hover with unified input system
-        let (mouse_x, mouse_y) = vmouse();
-
-        // Update mouse position in unified input manager
-        self.input_manager
-            .focus()
-            .priority()
-            .update_mouse_position(mouse_x, mouse_y);
-
-        let screen_w = vw();
-        let screen_h = vh();
-        let center_x = screen_w / 2.0;
-        let center_y = screen_h / 2.0;
-
-        // Menu option positions (must match render())
-        let start_y = center_y;
-        let option_height = 40.0;
-        let menu_start_x = center_x - 80.0;
-
-        // Check if a song is loaded
-        let has_song = self.song.is_some();
-
-        // Check if mouse is over any menu option - update focus based on input priority
-        if self.input_manager.focus().priority().has_mouse_priority() {
-            if mouse_x >= menu_start_x && mouse_x <= menu_start_x + 200.0 {
-                // Get menu option IDs based on whether song is loaded
-                let option_ids: Vec<&str> = if has_song {
-                    vec![
-                        "menu_play",
-                        "menu_freeplay",
-                        "menu_library",
-                        "menu_settings",
-                        "menu_exit",
-                    ]
-                } else {
-                    vec![
-                        "menu_freeplay",
-                        "menu_library",
-                        "menu_settings",
-                        "menu_exit",
-                    ]
-                };
-
-                for (i, option_id) in option_ids.iter().enumerate() {
-                    let option_y = start_y + (i as f32 * option_height);
-                    if mouse_y >= option_y && mouse_y <= option_y + option_height {
-                        // Set focus to the hovered option using unified input manager
-                        self.input_manager.focus().set_focus(option_id);
-                        break;
-                    }
-                }
-            }
-        }
-
-        // Handle mouse click
-        if is_mouse_button_pressed(MouseButton::Left) {
-            return self.activate_focused(ctx);
-        }
-
+    /// The page this scene shows, for Back; `None` for screens that are not pages
+    /// (playing, score, lesson cards, mic calibration).
+    fn route(&self) -> Option<crate::nav::Route> {
         None
     }
 
-    fn render(&mut self, _ctx: &mut MacroquadContext) {
-        use macroquad::prelude::*;
-
-        clear_background(BLACK);
-
-        let screen_w = vw();
-        let screen_h = vh();
-        let center_x = screen_w / 2.0;
-        let center_y = screen_h / 2.0;
-
-        // Draw title with headline font
-        crate::scene::ply_fonts::draw_headline(
-            "NEOTHESIA",
-            center_x - 100.0,
-            center_y - 150.0,
-            50.0,
-            Color::from_rgba(255, 255, 255, 255),
-        );
-
-        // Draw song info if available
-        if let Some(song) = &self.song {
-            crate::scene::ply_fonts::draw_body(
-                &format!("Song: {}", song.file.name),
-                center_x - 150.0,
-                center_y - 80.0,
-                20.0,
-                Color::from_rgba(200, 200, 255, 255),
-            );
-        } else {
-            crate::scene::ply_fonts::draw_body(
-                "No song loaded",
-                center_x - 80.0,
-                center_y - 80.0,
-                20.0,
-                Color::from_rgba(255, 100, 100, 255),
-            );
-            crate::scene::ply_fonts::draw_body(
-                "Use --midi-file <path> to load a song",
-                center_x - 200.0,
-                center_y - 50.0,
-                14.0,
-                Color::from_rgba(150, 150, 150, 255),
-            );
-        }
-
-        // Build menu options dynamically based on whether song is loaded
-        let has_song = self.song.is_some();
-        let options: Vec<&str> = if has_song {
-            vec!["Play Song", "Free Play", "Song Library", "Settings", "Exit"]
-        } else {
-            vec!["Free Play", "Song Library", "Settings", "Exit"]
-        };
-
-        // Get input priority for focus indicator color
-        let has_keyboard_priority = self
-            .input_manager
-            .focus()
-            .priority()
-            .has_keyboard_priority();
-
-        let start_y = center_y;
-        for (i, option) in options.iter().enumerate() {
-            let is_focused = Some(i) == self.focused_index();
-
-            // Use unified focus indicator - single color based on input priority
-            let color = if is_focused {
-                if has_keyboard_priority {
-                    Color::from_rgba(160, 81, 255, 255) // Purple for keyboard focus
-                } else {
-                    Color::from_rgba(100, 200, 100, 255) // Green for mouse focus
-                }
-            } else {
-                Color::from_rgba(150, 150, 150, 255) // Gray for normal
-            };
-
-            let prefix = if is_focused { "> " } else { "  " };
-
-            crate::scene::ply_fonts::draw_body(
-                &format!("{}{}", prefix, option),
-                center_x - 80.0,
-                start_y + (i as f32 * 40.0),
-                24.0,
-                color,
-            );
-        }
-
-        // Draw instructions with body font
-        crate::scene::ply_fonts::draw_body(
-            "Use UP/DOWN to select, ENTER to choose, or click with mouse",
-            center_x - 230.0,
-            screen_h - 50.0,
-            14.0,
-            Color::from_rgba(100, 100, 100, 255),
-        );
+    /// Short type name, for frame-time logs.
+    fn debug_name(&self) -> &'static str {
+        let full = std::any::type_name::<Self>();
+        full.rsplit("::").next().unwrap_or(full)
     }
 }
 
-/// PLY Song Library Scene
-pub struct PlySongLibraryScene {
-    song: Option<Song>,
-    songs: Vec<crate::song_library::SongEntry>,
-    scroll_offset: f32,
-    selected_song_index: Option<usize>,
-    hovered_song_index: Option<usize>,
-}
+/// PLY Playing Scene — full top bar with playback controls
+/// How long a LUMI key flashes after a press, in real seconds.
+const LUMI_FLASH_SECS: f32 = 0.15;
 
-impl PlySongLibraryScene {
-    pub fn new(song: Option<Song>) -> Self {
-        Self {
-            song,
-            songs: Vec::new(),
-            scroll_offset: 0.0,
-            selected_song_index: None,
-            hovered_song_index: None,
-        }
-    }
-
-    pub fn load_songs(&mut self, ctx: &mut MacroquadContext) {
-        use crate::song_library::{FilterState, SortPreference};
-        if let Ok(entries) = ctx
-            .song_library_db
-            .list_songs(&SortPreference::default(), &FilterState::default())
-        {
-            self.songs = entries;
-            log::info!("🎯 PLY SONG LIBRARY: Loaded {} songs", self.songs.len());
-        }
-    }
-}
-
-impl PlyScene for PlySongLibraryScene {
-    fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
-        use macroquad::prelude::*;
-
-        // Load songs on first update if empty
-        if self.songs.is_empty() {
-            self.load_songs(ctx);
-        }
-
-        // Handle keyboard input
-        if is_key_pressed(KeyCode::Escape) {
-            return Some(NeothesiaEvent::MainMenu(self.song.take()));
-        }
-
-        // Handle scroll
-        let mouse_wheel = mouse_wheel();
-        if mouse_wheel.1 != 0.0 {
-            self.scroll_offset = (self.scroll_offset - mouse_wheel.1 * 20.0).max(0.0);
-        }
-
-        // Handle mouse clicks
-        if is_mouse_button_pressed(MouseButton::Left) {
-            let (mouse_x, mouse_y) = vmouse();
-            let screen_w = vw();
-            let screen_h = vh();
-
-            // Check back button
-            let back_btn_x = 10.0;
-            let back_btn_y = screen_h - 50.0;
-            let back_btn_w = 80.0;
-            let back_btn_h = 40.0;
-
-            if mouse_x >= back_btn_x
-                && mouse_x <= back_btn_x + back_btn_w
-                && mouse_y >= back_btn_y
-                && mouse_y <= back_btn_y + back_btn_h
-            {
-                return Some(NeothesiaEvent::MainMenu(self.song.take()));
-            }
-
-            // Check song cards
-            if let Some(idx) = self.hovered_song_index {
-                if let Some(entry) = self.songs.get(idx) {
-                    log::info!(
-                        "🎯 PLY SONG LIBRARY: Loading song '{}' (id={})",
-                        entry.name,
-                        entry.id
-                    );
-                    log::info!("🎯 PLY SONG LIBRARY: File path: {:?}", entry.file_path);
-
-                    // FIX: Load the selected song from the file path
-                    match midi_file::MidiFile::new(&entry.file_path) {
-                        Ok(midi_file) => {
-                            let mut song = Song::new(midi_file);
-                            song.song_id = Some(entry.id);
-                            log::info!(
-                                "✅ PLY SONG LIBRARY: Successfully loaded song '{}' from file",
-                                song.file.name
-                            );
-                            return Some(NeothesiaEvent::MainMenu(Some(song)));
-                        }
-                        Err(e) => {
-                            log::error!(
-                                "❌ PLY SONG LIBRARY: Failed to load song from {:?}: {}",
-                                entry.file_path,
-                                e
-                            );
-                            // Return to main menu with the old song if loading fails
-                            return Some(NeothesiaEvent::MainMenu(self.song.take()));
-                        }
-                    }
-                }
-            }
-        }
-
-        // Update hover state
-        let (mouse_x, mouse_y) = vmouse();
-        let screen_w = vw();
-        let screen_h = vh();
-        let margin_top = 60.0;
-        let card_w = 280.0;
-        let card_h = 160.0;
-        let gap = 12.0;
-        let columns = ((screen_w - 40.0) / (card_w + gap)).floor().max(1.0) as usize;
-
-        self.hovered_song_index = None;
-        for (idx, _entry) in self.songs.iter().enumerate() {
-            let row = idx / columns;
-            let col = idx % columns;
-            let card_x = 20.0 + col as f32 * (card_w + gap);
-            let card_y = margin_top + row as f32 * (card_h + gap) - self.scroll_offset;
-
-            if mouse_x >= card_x
-                && mouse_x <= card_x + card_w
-                && mouse_y >= card_y
-                && mouse_y <= card_y + card_h
-            {
-                self.hovered_song_index = Some(idx);
-                break;
-            }
-        }
-
-        None
-    }
-
-    fn render(&mut self, ctx: &mut MacroquadContext) {
-        use macroquad::prelude::*;
-
-        clear_background(Color::from_rgba(25, 25, 30, 255));
-
-        let screen_w = vw();
-        let screen_h = vh();
-
-        // Draw title with headline font
-        let title = format!("Song Library - {} songs", self.songs.len());
-        crate::scene::ply_fonts::draw_headline(
-            &title,
-            screen_w / 2.0 - 100.0,
-            20.0,
-            24.0,
-            Color::from_rgba(255, 255, 255, 255),
-        );
-
-        // Draw song cards
-        let margin_top = 60.0;
-        let card_w = 280.0;
-        let card_h = 160.0;
-        let gap = 12.0;
-        let columns = ((screen_w - 40.0) / (card_w + gap)).floor().max(1.0) as usize;
-
-        for (idx, entry) in self.songs.iter().enumerate() {
-            let row = idx / columns;
-            let col = idx % columns;
-            let card_x = 20.0 + col as f32 * (card_w + gap);
-            let card_y = margin_top + row as f32 * (card_h + gap) - self.scroll_offset;
-
-            // Skip if outside visible area
-            if card_y + card_h < 0.0 || card_y > screen_h - 60.0 {
-                continue;
-            }
-
-            let is_hovered = self.hovered_song_index == Some(idx);
-
-            // Draw card background
-            let bg_color = if is_hovered {
-                Color::from_rgba(60, 55, 70, 255)
-            } else {
-                Color::from_rgba(37, 35, 42, 255)
-            };
-            draw_rectangle(card_x, card_y, card_w, card_h, bg_color);
-
-            // Draw card border
-            let border_color = if is_hovered {
-                Color::from_rgba(160, 81, 255, 255)
-            } else {
-                Color::from_rgba(80, 80, 80, 255)
-            };
-            draw_rectangle_lines(card_x, card_y, card_w, card_h, 2.0, border_color);
-
-            // Draw song name with headline font
-            crate::scene::ply_fonts::draw_headline(
-                &entry.name,
-                card_x + 12.0,
-                card_y + 20.0,
-                16.0,
-                Color::from_rgba(255, 255, 255, 255),
-            );
-
-            // Draw difficulty with body font
-            let difficulty = crate::song_library::difficulty_label(entry.difficulty);
-            let diff_color = match entry.difficulty {
-                1..=3 => Color::from_rgba(80, 180, 112, 255),
-                4..=7 => Color::from_rgba(180, 168, 80, 255),
-                8..=10 => Color::from_rgba(180, 80, 80, 255),
-                _ => Color::from_rgba(150, 150, 150, 255),
-            };
-            crate::scene::ply_fonts::draw_body(
-                &format!("Difficulty: {}", difficulty),
-                card_x + 12.0,
-                card_y + 45.0,
-                14.0,
-                diff_color,
-            );
-
-            // Draw play count with body font
-            let play_text = if entry.play_count == 0 {
-                "Never played".to_string()
-            } else {
-                format!("Played {} times", entry.play_count)
-            };
-            crate::scene::ply_fonts::draw_body(
-                &play_text,
-                card_x + 12.0,
-                card_y + 65.0,
-                12.0,
-                Color::from_rgba(150, 150, 150, 255),
-            );
-
-            // Draw scores with body font
-            let mut y_offset = 85.0;
-            if let Some(score) = entry.last_score {
-                crate::scene::ply_fonts::draw_body(
-                    &format!("Last Score: {:.0}%", score),
-                    card_x + 12.0,
-                    card_y + y_offset,
-                    12.0,
-                    Color::from_rgba(150, 150, 150, 255),
-                );
-                y_offset += 18.0;
-            }
-
-            if let Some(best) = entry.best_score {
-                crate::scene::ply_fonts::draw_body(
-                    &format!("Best Score: {:.0}%", best),
-                    card_x + 12.0,
-                    card_y + y_offset,
-                    12.0,
-                    Color::from_rgba(150, 200, 150, 255),
-                );
-            }
-
-            // Draw click instruction with body font
-            if is_hovered {
-                crate::scene::ply_fonts::draw_body(
-                    "Click to load",
-                    card_x + card_w - 90.0,
-                    card_y + card_h - 15.0,
-                    12.0,
-                    Color::from_rgba(160, 81, 255, 255),
-                );
-            }
-        }
-
-        // Draw bottom bar
-        let bar_y = screen_h - 60.0;
-        draw_rectangle(
-            0.0,
-            bar_y,
-            screen_w,
-            60.0,
-            Color::from_rgba(37, 35, 42, 255),
-        );
-
-        // Draw back button
-        let back_btn_x = 10.0;
-        let back_btn_y = bar_y + 10.0;
-        let back_btn_w = 80.0;
-        let back_btn_h = 40.0;
-
-        let (mouse_x, mouse_y) = vmouse();
-        let back_hovered = mouse_x >= back_btn_x
-            && mouse_x <= back_btn_x + back_btn_w
-            && mouse_y >= back_btn_y
-            && mouse_y <= back_btn_y + back_btn_h;
-
-        let back_bg_color = if back_hovered {
-            Color::from_rgba(160, 81, 255, 255)
-        } else {
-            Color::from_rgba(74, 68, 88, 255)
-        };
-        draw_rectangle(
-            back_btn_x,
-            back_btn_y,
-            back_btn_w,
-            back_btn_h,
-            back_bg_color,
-        );
-        draw_rectangle_lines(
-            back_btn_x,
-            back_btn_y,
-            back_btn_w,
-            back_btn_h,
-            1.0,
-            Color::from_rgba(100, 100, 100, 255),
-        );
-
-        // Draw back button with headline font
-        crate::scene::ply_fonts::draw_headline(
-            "← Back",
-            back_btn_x + 20.0,
-            back_btn_y + 25.0,
-            14.0,
-            Color::from_rgba(255, 255, 255, 255),
-        );
-
-        // Draw instructions with body font
-        crate::scene::ply_fonts::draw_body(
-            "Click a song to load it • ESC: Back to menu",
-            screen_w / 2.0 - 180.0,
-            bar_y + 25.0,
-            14.0,
-            Color::from_rgba(150, 150, 150, 255),
-        );
-    }
-}
-
-/// Top bar button for Macroquad rendering
-struct TopBarButton {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-}
-
-impl TopBarButton {
-    fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
-        Self { x, y, w, h }
-    }
-
-    fn is_hovered(&self, mx: f32, my: f32) -> bool {
-        mx >= self.x && mx <= self.x + self.w && my >= self.y && my <= self.y + self.h
-    }
-
-    fn render(&self, mx: f32, my: f32, mouse_down: bool) {
-        let hovered = self.is_hovered(mx, my);
-        let color = if hovered && mouse_down {
-            Color::from_rgba(97, 97, 97, 255)
-        } else if hovered {
-            Color::from_rgba(87, 87, 87, 255)
-        } else {
-            Color::from_rgba(67, 67, 67, 255)
-        };
-        draw_rectangle(self.x, self.y, self.w, self.h, color);
-    }
-}
-
-/// PLY Playing Scene — full Macroquad top bar with playback controls
 pub struct PlyPlayingScene {
     song: Song,
     paused: bool,
@@ -745,14 +81,18 @@ pub struct PlyPlayingScene {
     // Top bar state
     speed_multiplier: f32,
     runtime_gain: f32,
+    /// The waterfall's fall speed, as in the config.
+    fall_speed: f32,
+    /// A popover changed the config and it has not been written to disk yet.
+    settings_dirty: bool,
     looper_active: bool,
     looper_start: f32,
     looper_end: f32,
-    is_seeking: bool,
-    is_dragging_looper_start: bool,
-    is_dragging_looper_end: bool,
     wait_mode: bool,
-    waiting_for_notes: std::collections::HashSet<u8>,
+    /// Wait mode: notes the song is waiting for (pitch -> start).
+    waiting_for_notes: std::collections::HashMap<u8, u64>,
+    /// Wait mode: notes the player already hit that are still sounding.
+    wait_satisfied: std::collections::HashMap<u8, u64>,
 
     // Cached song duration
     song_length: f32,
@@ -763,11 +103,44 @@ pub struct PlyPlayingScene {
 
     live_score: LiveScoreTracker,
     effects: EffectsManager,
-    last_timing_quality: Option<TimingQuality>,
+    feedback: Feedback,
+
+    // LUMI hints: key flashes `(note, correct, until)` in song time, the LUMI's key range
+    // when out-of-range notes are excused, and what the range overlay shows.
+    lumi_flashes: Vec<(u8, bool, f32)>,
+    lumi_excuse_range: Option<(u8, u8)>,
+    lumi_overlay: (Option<(u8, u8)>, Option<i8>, Option<i8>),
+
+    /// Set when this scene plays one rung of a lesson; `None` for ordinary song play.
+    lesson: Option<LessonRun>,
+    /// (pitch, song time) of every key press, for run recording; saved when the song ends.
+    presses: Vec<(u8, f32)>,
+    /// Set when the player seeks, loops, changes speed or toggles wait mode mid-run: the
+    /// recorded run is then saved untimed and ignored by the analysis.
+    run_disturbed: bool,
+    /// Real seconds spent actually playing (key pressed in the last 5 s), for progression.
+    activity: crate::progress::events::ActivityTracker,
+    /// The run was already reported to progression (it played to its end).
+    run_reported: bool,
+
+    /// The play controls (shortcuts now; drawn controls in later tasks).
+    hud: Hud,
+    /// What is on screen over the song: the pause card or a popover.
+    modal: Modal,
+    /// Whether the song was paused before a popover opened, to restore on close.
+    paused_before_modal: bool,
+    muted: bool,
+}
+
+/// Lesson rung state: which hand is scored and the presses recorded so far.
+struct LessonRun {
+    play: crate::scene::courses::LessonPlay,
+    /// (pitch, song time in seconds) of every key press.
+    hits: Vec<(u8, f32)>,
 }
 
 impl PlyPlayingScene {
-    pub fn new(song: Song) -> Self {
+    pub fn new(song: Song, session: &crate::common::SessionConfig) -> Self {
         let config = Config::new();
         let range = config.piano_range();
         let keyboard_range = piano_layout::KeyboardRange::new(range.clone());
@@ -789,8 +162,12 @@ impl PlyPlayingScene {
         }
         let song_length = last_note_end + lead_in;
 
+        let playback = crate::common::PlaybackSettings::from(session);
+        let mut song = song;
+        song.config.wait_mode = playback.wait_mode;
+
         // Initialize gain from config
-        let runtime_gain = config.playback_gain();
+        let runtime_gain = logic::step_gain(config.playback_gain(), 0);
 
         Self {
             song,
@@ -799,33 +176,116 @@ impl PlyPlayingScene {
             mouse_was_pressed: false,
             waterfall: None,
             playback_time: -lead_in,
-            speed_multiplier: config.speed_multiplier(),
+            speed_multiplier: logic::clamp_speed(playback.speed),
             runtime_gain,
+            fall_speed: config.animation_speed().abs(),
+            settings_dirty: false,
             looper_active: false,
             looper_start: 0.0,
             looper_end: 0.0,
-            is_seeking: false,
-            is_dragging_looper_start: false,
-            is_dragging_looper_end: false,
-            wait_mode: false,
-            waiting_for_notes: std::collections::HashSet::new(),
+            wait_mode: playback.wait_mode,
+            waiting_for_notes: std::collections::HashMap::new(),
+            wait_satisfied: std::collections::HashMap::new(),
             song_length,
             lead_in,
             active_waterfall_notes: std::collections::HashSet::new(),
             live_score: LiveScoreTracker::new().with_total_notes(total_notes_in_song),
             effects: EffectsManager::new(),
-            last_timing_quality: None,
+            feedback: Feedback::default(),
+            lumi_flashes: Vec::new(),
+            lumi_excuse_range: None,
+            lumi_overlay: (None, None, None),
+            lesson: None,
+            presses: Vec::new(),
+            run_disturbed: false,
+            activity: Default::default(),
+            run_reported: false,
+            hud: Hud::new(),
+            modal: Modal::None,
+            paused_before_modal: false,
+            muted: false,
         }
     }
 
-    pub fn new_resumed(song: Song, resume_time: f32) -> Self {
-        let mut scene = Self::new(song);
+    /// Play one rung of a lesson: only the active hand's track is scored and waited for;
+    /// the other track is played by the game and drawn dimmed.
+    pub fn new_lesson(song: Song, play: crate::scene::courses::LessonPlay) -> Self {
+        let session = crate::common::SessionConfig::default();
+        let mut scene = Self::new(song, &session);
+        scene.speed_multiplier = logic::clamp_speed(play.speed);
+        scene.wait_mode = play.learn_mode;
+        scene.song.config.wait_mode = play.learn_mode;
+        let scored: u32 = scene
+            .song
+            .file
+            .tracks
+            .iter()
+            .flat_map(|t| t.notes.iter())
+            .filter(|n| play.is_scored(n))
+            .count() as u32;
+        scene.live_score = LiveScoreTracker::new().with_total_notes(scored);
+        scene.lesson = Some(LessonRun { play, hits: Vec::new() });
+        scene
+    }
+
+    /// Active waterfall notes of the hand the player is not playing (the game plays these).
+    fn auto_hand_active_notes(&self, lesson: &LessonRun) -> Vec<(u8, u8)> {
+        self.waterfall
+            .as_ref()
+            .map(|w| w.get_active_notes_where(|n| !lesson.play.is_scored(n)))
+            .unwrap_or_default()
+    }
+
+    /// Song time on the LUMI driver's clock: real seconds at the current speed.
+    fn lumi_clock(&self) -> f32 {
+        self.playback_time / crate::lumi_driver::clamp_speed(self.speed_multiplier)
+    }
+
+    /// Hand the driver this frame's song state and refresh the overlay.
+    fn feed_lumi(&mut self, ctx: &mut Context) {
+        self.lumi_excuse_range = if ctx.lumi_excuse { ctx.lumi.range() } else { None };
+        self.lumi_overlay = (ctx.lumi.range(), ctx.lumi.pending_shift(), ctx.lumi.out_of_range_hint());
+        let now = self.lumi_clock();
+        self.lumi_flashes.retain(|f| f.2 > now);
+        if !ctx.lumi.is_driving() {
+            return;
+        }
+        // The driver works in real seconds: lead, windows and gaps are "at current speed".
+        let speed = crate::lumi_driver::clamp_speed(self.speed_multiplier);
+        let lead = ctx.lumi.lead();
+        let window = lead.max(4.0);
+        // In a lesson rung only the active hand's notes are lit.
+        let lesson = self.lesson.as_ref();
+        let notes = self
+            .waterfall
+            .as_ref()
+            .map(|w| {
+                w.lumi_notes_where(self.playback_time, self.playback_time + window * speed, |n| {
+                    lesson.is_none_or(|l| l.play.is_scored(n))
+                })
+            })
+            .unwrap_or_default();
+        ctx.lumi_view = Some(crate::lumi_driver::SongView {
+            now,
+            lead,
+            notes: crate::lumi_driver::notes_to_real_time(notes, speed),
+            waiting: self.waiting_for_notes.keys().copied().collect(),
+            flashes: self.lumi_flashes.clone(),
+        });
+    }
+
+    pub fn new_resumed(song: Song, resume_time: f32, session: &crate::common::SessionConfig) -> Self {
+        let wait_mode = song.config.wait_mode;
+        let mut scene = Self::new(song, session);
+        scene.wait_mode = wait_mode;
+        scene.song.config.wait_mode = wait_mode;
         scene.playback_time = resume_time;
+        scene.run_disturbed = resume_time > 0.0;
         scene.paused = true; // Start paused, user can unpause when ready
         scene
     }
 
-    fn initialize_waterfall(&mut self, ctx: &mut MacroquadContext) {
+    fn initialize_waterfall(&mut self, ctx: &mut Context) {
         use crate::render::ply::waterfall::PlyWaterfallRenderer;
         use neothesia_core::waterfall::TrackChannelConfig;
 
@@ -846,267 +306,232 @@ impl PlyPlayingScene {
             &ctx.config,
             &layout,
         );
+        if let Some(lesson) = &self.lesson {
+            let dimmed: Vec<usize> = tracks
+                .iter()
+                .map(|t| t.track_id)
+                .filter(|id| {
+                    !crate::scene::courses::scored_track(&lesson.play, *id)
+                })
+                .collect();
+            waterfall.set_dimmed_tracks(Some(dimmed));
+        }
         self.waterfall = Some(waterfall);
     }
 
-    fn percentage(&self) -> f32 {
-        if self.song_length <= 0.0 {
-            return 0.0;
+    /// What the HUD needs to know this frame.
+    fn hud_view(&self) -> HudView<'_> {
+        let mut waiting: Vec<u8> = self.waiting_for_notes.keys().copied().collect();
+        waiting.sort_unstable();
+        HudView {
+            paused: self.paused,
+            playback_time: self.playback_time,
+            song_length: self.song_length,
+            lead_in: self.lead_in,
+            speed: self.speed_multiplier,
+            gain: self.runtime_gain,
+            muted: self.muted,
+            wait_mode: self.wait_mode,
+            looper: self.looper_active.then_some((self.looper_start, self.looper_end)),
+            locked: self.lesson.is_some(),
+            title: crate::scoring::run_summary::song_title(&self.song.file.name),
+            subtitle: self
+                .lesson
+                .as_ref()
+                .map_or("MIDI Performance", |l| l.play.label.as_str()),
+            score: self.live_score.score(),
+            streak: self.live_score.streak().current(),
+            streak_scale: self.feedback.streak_scale(),
+            accuracy: self.live_score.accuracy() as f32,
+            measures: &self.song.file.measures,
+            waiting_notes: waiting,
+            modal: self.modal,
+            fall_speed: self.fall_speed,
+            keyboard_top: self.piano_keyboard.position().1,
         }
-        (self.playback_time / self.song_length).clamp(0.0, 1.0)
     }
 
-    fn set_percentage(&mut self, p: f32) {
-        self.playback_time = p.clamp(0.0, 1.0) * self.song_length;
+    /// NoteOff for every note the game is playing (never the keys the player holds).
+    fn release_notes(
+        active: &mut std::collections::HashSet<u8>,
+        keyboard: &mut PianoKeyboardRenderer,
+        ctx: &mut Context,
+    ) {
+        use midi_file::midly::{num::u7, MidiMessage};
+        for note in logic::release_game_notes(active) {
+            keyboard.handle_note_event(note, 0);
+            ctx.output_manager.connection().midi_event(
+                0u8.into(),
+                MidiMessage::NoteOff { key: u7::new(note), vel: u7::new(0) },
+            );
+        }
     }
 
-    fn format_time(secs: f32) -> String {
-        let total_secs = secs.max(0.0) as u64;
-        let mins = total_secs / 60;
-        let secs = total_secs % 60;
-        format!("{}:{:02}", mins, secs)
+    /// The volume that is actually sent: zero while muted.
+    fn apply_gain(&self, ctx: &mut Context) {
+        ctx.output_manager
+            .connection()
+            .set_gain(logic::output_gain(self.muted, self.runtime_gain));
+    }
+
+    /// Begin the run again: same speed and mode, fresh score, back to the lead-in.
+    fn restart(&mut self, ctx: &mut Context) {
+        // What was played so far still counts for progression.
+        self.report_early_exit(ctx);
+        Self::release_notes(&mut self.active_waterfall_notes, &mut self.piano_keyboard, ctx);
+        self.playback_time = -self.lead_in;
+        self.paused = false;
+        self.modal = Modal::None;
+        self.looper_active = false;
+        self.live_score = LiveScoreTracker::new().with_total_notes(self.live_score.total_song_notes());
+        self.presses.clear();
+        if let Some(l) = &mut self.lesson {
+            l.hits.clear();
+        }
+        self.run_disturbed = false;
+        self.run_reported = false;
+        self.activity = Default::default();
+        self.feedback = Feedback::default();
+        self.waiting_for_notes.clear();
+        self.wait_satisfied.clear();
+        self.lumi_flashes.clear();
+        self.effects = EffectsManager::new();
+    }
+
+    /// Carry out what the player asked for. Returns an event when the scene is left.
+    fn apply_action(&mut self, ctx: &mut Context, action: HudAction) -> Option<NeothesiaEvent> {
+        let event = self.apply_action_inner(ctx, action);
+        // Fall speed is written once the popover is done (or the scene is left), not per frame.
+        if self.settings_dirty && (self.modal != Modal::Settings || event.is_some()) {
+            ctx.config.save();
+            self.settings_dirty = false;
+        }
+        event
+    }
+
+    fn apply_action_inner(&mut self, ctx: &mut Context, action: HudAction) -> Option<NeothesiaEvent> {
+        let locked = self.lesson.is_some();
+        match action {
+            HudAction::TogglePause => self.paused = !self.paused,
+            HudAction::Resume => {
+                self.modal = Modal::None;
+                self.paused = false;
+            }
+            HudAction::Restart => self.restart(ctx),
+            HudAction::Leave => {
+                self.paused = true;
+                return Some(if locked { self.lesson_exit() } else { NeothesiaEvent::Back });
+            }
+            HudAction::SpeedSteps(n) if !locked => {
+                self.run_disturbed = true;
+                self.speed_multiplier = logic::step_speed(self.speed_multiplier, n);
+            }
+            HudAction::SetGain(g) => {
+                self.runtime_gain = logic::step_gain(g, 0);
+                self.muted = false;
+                self.apply_gain(ctx);
+            }
+            HudAction::SetFallSpeed(v) => {
+                self.fall_speed = v;
+                ctx.config.set_animation_speed(v);
+                self.settings_dirty = true;
+                if let Some(waterfall) = &mut self.waterfall {
+                    waterfall.set_animation_speed(v);
+                }
+            }
+            HudAction::ToggleMute => {
+                self.muted = !self.muted;
+                self.apply_gain(ctx);
+            }
+            HudAction::ToggleWait if !locked => {
+                self.run_disturbed = true;
+                self.wait_mode = !self.wait_mode;
+                self.song.config.wait_mode = self.wait_mode;
+                if !self.wait_mode {
+                    self.waiting_for_notes.clear();
+                    self.wait_satisfied.clear();
+                }
+            }
+            HudAction::ToggleLoop if !locked => {
+                self.run_disturbed = true;
+                self.looper_active = !self.looper_active;
+                if self.looper_active {
+                    let (start, end) =
+                        logic::default_loop(&self.song.file.measures, self.playback_time, self.song_length);
+                    self.looper_start = start;
+                    self.looper_end = end;
+                }
+            }
+            HudAction::SetLoop(start, end) if !locked => {
+                self.run_disturbed = true;
+                self.looper_start = start;
+                self.looper_end = end;
+            }
+            HudAction::Seek(t) if !locked => {
+                self.run_disturbed = true;
+                self.playback_time = t.clamp(0.0, self.song_length);
+                if let Some(waterfall) = &mut self.waterfall {
+                    waterfall.update(self.playback_time);
+                }
+                Self::release_notes(&mut self.active_waterfall_notes, &mut self.piano_keyboard, ctx);
+            }
+            HudAction::SetModal(next) => match (self.modal, next) {
+                (Modal::None, Modal::None) => {}
+                (Modal::None, opened) => {
+                    self.paused_before_modal = self.paused;
+                    self.paused = true;
+                    self.modal = opened;
+                }
+                (_, Modal::None) => {
+                    self.paused = self.paused_before_modal;
+                    self.modal = Modal::None;
+                }
+                (_, other) => self.modal = other,
+            },
+            HudAction::AllSettings if !locked => {
+                self.paused = true;
+                ctx.resume_playback_time = Some(self.playback_time);
+                // Persist scene-local speed so new_resumed restores it (wait mode
+                // travels in the song config clone below).
+                ctx.session.speed = self.speed_multiplier;
+                self.song.config.wait_mode = self.wait_mode;
+                ctx.resume_song = Some(self.song.clone());
+                return Some(NeothesiaEvent::ShowSettings);
+            }
+            // Locked in a lesson rung: speed, Wait, Loop, seeking and the Settings link.
+            _ => {}
+        }
+        None
     }
 
     // ─── Top Bar Layout Constants ───
-    const TOP_BAR_H: f32 = 30.0;
-    const PROGRESS_BAR_H: f32 = 45.0;
 
     // ─── Design System Colors (Sonic Obsidian) ───
     const COLOR_BACKGROUND: Color = Color::new(0.055, 0.055, 0.075, 1.0); // #0e0e13
-    const COLOR_SURFACE_CONTAINER: Color = Color::new(0.098, 0.098, 0.122, 1.0); // #19191f
-    const COLOR_SURFACE_CONTAINER_HIGHEST: Color = Color::new(0.145, 0.145, 0.173, 1.0); // #25252c
-    const COLOR_PRIMARY: Color = Color::new(0.859, 0.565, 1.0, 1.0); // #db90ff
-    const COLOR_PRIMARY_CONTAINER: Color = Color::new(0.827, 0.482, 1.0, 1.0); // #d37bff
-    const COLOR_SECONDARY: Color = Color::new(0.373, 0.620, 1.0, 1.0); // #5f9eff
-    const COLOR_TERTIARY: Color = Color::new(1.0, 0.431, 0.502, 1.0); // #ff6e80
-    const COLOR_ON_SURFACE: Color = Color::new(0.973, 0.961, 0.992, 1.0); // #f8f5fd
-    const COLOR_ON_SURFACE_VARIANT: Color = Color::new(0.667, 0.655, 0.694, 1.0); // #acaab1
-    const COLOR_OUTLINE_VARIANT: Color = Color::new(0.282, 0.278, 0.302, 1.0); // #48474d
-    const COLOR_SURFACE_VARIANT: Color = Color::new(0.145, 0.145, 0.173, 1.0); // #25252c
-
-    fn render_top_bar(&self, mx: f32, my: f32, mouse_down: bool) {
-        let sw = vw();
-        let dark_gray = Color::from_rgba(37, 35, 42, 255);
-
-        // Panel background
-        draw_rectangle(0.0, 0.0, sw, Self::TOP_BAR_H, dark_gray);
-
-        // ── Left: Back button ──
-        let back_btn = TopBarButton::new(0.0, 0.0, Self::TOP_BAR_H, Self::TOP_BAR_H);
-        back_btn.render(mx, my, mouse_down);
-        crate::scene::ply_fonts::draw_body("<", 10.0, 20.0, 18.0, WHITE);
-
-        // ── Center: Speed + Gain ──
-        let group_w = 170.0;
-        let gap = 20.0;
-        let total_w = group_w * 2.0 + gap;
-        let start_x = (sw - total_w) / 2.0;
-
-        // Speed group
-        let speed_x = start_x;
-        crate::scene::ply_fonts::draw_body(
-            "Speed",
-            speed_x,
-            20.0,
-            12.0,
-            Color::from_rgba(200, 200, 200, 255),
-        );
-
-        let speed_minus = TopBarButton::new(speed_x + 50.0, 3.0, 35.0, 24.0);
-        speed_minus.render(mx, my, mouse_down);
-        crate::scene::ply_fonts::draw_body("-", speed_x + 63.0, 20.0, 16.0, WHITE);
-
-        let speed_pct = format!("{}%", (self.speed_multiplier() * 100.0).round());
-        crate::scene::ply_fonts::draw_body(&speed_pct, speed_x + 88.0, 20.0, 14.0, WHITE);
-
-        let speed_plus = TopBarButton::new(speed_x + 135.0, 3.0, 35.0, 24.0);
-        speed_plus.render(mx, my, mouse_down);
-        crate::scene::ply_fonts::draw_body("+", speed_x + 148.0, 20.0, 16.0, WHITE);
-
-        // Gain group
-        let gain_x = start_x + group_w + gap;
-        crate::scene::ply_fonts::draw_body(
-            "Gain",
-            gain_x,
-            20.0,
-            12.0,
-            Color::from_rgba(200, 200, 200, 255),
-        );
-
-        let gain_minus = TopBarButton::new(gain_x + 50.0, 3.0, 35.0, 24.0);
-        gain_minus.render(mx, my, mouse_down);
-        crate::scene::ply_fonts::draw_body("-", gain_x + 63.0, 20.0, 16.0, WHITE);
-
-        let gain_pct = format!("{}%", (self.runtime_gain * 100.0).round());
-        crate::scene::ply_fonts::draw_body(&gain_pct, gain_x + 88.0, 20.0, 14.0, WHITE);
-
-        let gain_plus = TopBarButton::new(gain_x + 135.0, 3.0, 35.0, 24.0);
-        gain_plus.render(mx, my, mouse_down);
-        crate::scene::ply_fonts::draw_body("+", gain_x + 148.0, 20.0, 16.0, WHITE);
-
-        // ── Right: Playback controls ──
-        let btn_size = Self::TOP_BAR_H;
-        let mut rx = sw;
-
-        // Play / Pause button
-        rx -= btn_size;
-        let play_btn = TopBarButton::new(rx, 0.0, btn_size, btn_size);
-        play_btn.render(mx, my, mouse_down);
-        if self.paused {
-            crate::scene::ply_fonts::draw_body(">", rx + 10.0, 20.0, 18.0, WHITE);
-        } else {
-            crate::scene::ply_fonts::draw_body("||", rx + 8.0, 20.0, 16.0, WHITE);
-        }
-
-        // Looper button
-        rx -= btn_size;
-        let looper_color = if self.looper_active {
-            Color::from_rgba(56, 145, 255, 255)
-        } else {
-            Color::from_rgba(67, 67, 67, 255)
-        };
-        let looper_hover = mx >= rx && mx <= rx + btn_size && my >= 0.0 && my <= btn_size;
-        let looper_bg = if looper_hover && mouse_down {
-            Color::from_rgba(97, 97, 97, 255)
-        } else if looper_hover {
-            Color::from_rgba(87, 87, 87, 255)
-        } else {
-            looper_color
-        };
-        draw_rectangle(rx, 0.0, btn_size, btn_size, looper_bg);
-        crate::scene::ply_fonts::draw_body("L", rx + 10.0, 20.0, 16.0, WHITE);
-
-        // Wait mode button
-        rx -= btn_size;
-        let wait_color = if self.wait_mode {
-            Color::from_rgba(56, 145, 255, 255)
-        } else {
-            Color::from_rgba(67, 67, 67, 255)
-        };
-        let wait_hover = mx >= rx && mx <= rx + btn_size && my >= 0.0 && my <= btn_size;
-        let wait_bg = if wait_hover && mouse_down {
-            Color::from_rgba(97, 97, 97, 255)
-        } else if wait_hover {
-            Color::from_rgba(87, 87, 87, 255)
-        } else {
-            wait_color
-        };
-        draw_rectangle(rx, 0.0, btn_size, btn_size, wait_bg);
-        crate::scene::ply_fonts::draw_body("W", rx + 10.0, 20.0, 16.0, WHITE);
-    }
-
-    fn render_progress_bar(&self, mx: f32, my: f32, mouse_down: bool) {
-        let sw = vw();
-        let bar_y = Self::TOP_BAR_H;
-        let bar_h = Self::PROGRESS_BAR_H;
-        let progress_w = sw * self.percentage();
-
-        // Background
-        draw_rectangle(0.0, bar_y, sw, bar_h, Color::from_rgba(30, 30, 35, 255));
-
-        // Played portion
-        draw_rectangle(
-            0.0,
-            bar_y,
-            progress_w,
-            bar_h,
-            Color::from_rgba(56, 145, 255, 255),
-        );
-
-        // Hover highlight
-        if my >= bar_y && my <= bar_y + bar_h && mx >= 0.0 && mx <= sw {
-            draw_rectangle(
-                mx - 1.0,
-                bar_y,
-                2.0,
-                bar_h,
-                Color::from_rgba(255, 255, 255, 100),
-            );
-        }
-
-        // Measure markers
-        let light = Color::from_rgba(255, 255, 255, 128);
-        let dark = Color::from_rgba(102, 102, 102, 255);
-        for m in self.song.file.measures.iter() {
-            let measure_pct = m.as_secs_f32() / self.song_length;
-            let mx_pos = measure_pct * sw;
-            let color = if mx_pos < progress_w { light } else { dark };
-            draw_rectangle(mx_pos, bar_y, 1.0, bar_h, color);
-        }
-
-        // Looper region
-        if self.looper_active && self.song_length > 0.0 {
-            let loop_start_x = (self.looper_start / self.song_length) * sw;
-            let loop_end_x = (self.looper_end / self.song_length) * sw;
-
-            // Looper region overlay
-            draw_rectangle(
-                loop_start_x,
-                bar_y - 5.0,
-                loop_end_x - loop_start_x,
-                bar_h + 10.0,
-                Color::from_rgba(255, 56, 187, 60),
-            );
-
-            // Looper handles
-            let handle_w = 5.0;
-            let handle_h = bar_h + 10.0;
-
-            let ls_hover = mx >= loop_start_x - 3.0
-                && mx <= loop_start_x + handle_w + 3.0
-                && my >= bar_y - 5.0
-                && my <= bar_y + bar_h + 5.0;
-            let ls_color = if ls_hover || self.is_dragging_looper_start {
-                WHITE
-            } else {
-                Color::from_rgba(255, 56, 187, 255)
-            };
-            draw_rectangle(loop_start_x, bar_y - 5.0, handle_w, handle_h, ls_color);
-
-            let le_hover = mx >= loop_end_x - 3.0
-                && mx <= loop_end_x + handle_w + 3.0
-                && my >= bar_y - 5.0
-                && my <= bar_y + bar_h + 5.0;
-            let le_color = if le_hover || self.is_dragging_looper_end {
-                WHITE
-            } else {
-                Color::from_rgba(255, 56, 187, 255)
-            };
-            draw_rectangle(loop_end_x, bar_y - 5.0, handle_w, handle_h, le_color);
-        }
-
-        // Playback cursor — thin white line
-        draw_rectangle(progress_w - 1.0, bar_y, 2.0, bar_h, WHITE);
-
-        // Time labels
-        let current = Self::format_time(self.playback_time.max(0.0));
-        let total = Self::format_time(self.song_length);
-        let time_text = format!("{} / {}", current, total);
-        draw_text(
-            &time_text,
-            10.0,
-            bar_y + bar_h - 8.0,
-            12.0,
-            Color::from_rgba(200, 200, 200, 255),
-        );
-    }
 
     fn speed_multiplier(&self) -> f32 {
         self.speed_multiplier
     }
 
-    fn find_matching_note(&self, pressed_note: u8) -> Option<std::time::Duration> {
+    fn find_matching_note(&self, pressed_note: u8, time_offset_secs: f64) -> Option<std::time::Duration> {
         use std::time::Duration;
 
         let Some(waterfall) = &self.waterfall else {
             return None;
         };
 
-        let current_time_secs = self.playback_time;
-        let timing_window = Duration::from_millis(200);
+        // The offset is in real seconds; song time runs at the playback speed.
+        let current_time_secs =
+            self.playback_time + (time_offset_secs * self.speed_multiplier() as f64) as f32;
+        let timing_window =
+            Duration::from_secs_f32(crate::coach::recorder::hit_window_song_secs(self.speed_multiplier()));
 
         for midi_note in waterfall.notes().inner().iter() {
             if midi_note.note != pressed_note {
+                continue;
+            }
+            // In a lesson only the active hand's notes can be hit.
+            if self.lesson.as_ref().is_some_and(|l| !l.play.is_scored(midi_note)) {
                 continue;
             }
 
@@ -1127,15 +552,27 @@ impl PlyPlayingScene {
         None
     }
 
-    fn process_note_hit(&mut self, pressed_note: u8) {
-        use std::time::Duration;
+    fn process_note_hit(&mut self, pressed_note: u8, time_offset_secs: f64) {
+        logic::wait_note_hit(&mut self.waiting_for_notes, &mut self.wait_satisfied, pressed_note);
+        let t = self.playback_time + (time_offset_secs * self.speed_multiplier() as f64) as f32;
+        self.presses.push((pressed_note, t));
+        self.activity.note_on();
+        if self.lesson.is_some() {
+            if let Some(l) = &mut self.lesson {
+                l.hits.push((pressed_note, t));
+            }
+        }
 
-        self.waiting_for_notes.remove(&pressed_note);
-
-        if let Some(delta) = self.find_matching_note(pressed_note) {
+        // Key lights flash for 150 ms of real time: green for a hit, red for a key that
+        // matches no song note.
+        let until = self.lumi_clock() + LUMI_FLASH_SECS;
+        if let Some(delta) = self.find_matching_note(pressed_note, time_offset_secs) {
             let quality = TimingQuality::from_delta(delta);
+            self.lumi_flashes.push((pressed_note, quality != TimingQuality::Miss, until));
             let (_, milestone) = self.live_score.on_note_hit(quality);
-            self.last_timing_quality = Some(quality);
+            if let Some(anchor) = self.piano_keyboard.key_anchor(pressed_note) {
+                self.feedback.push_hit(quality, anchor);
+            }
 
             match quality {
                 TimingQuality::Miss => {
@@ -1160,7 +597,70 @@ impl PlyPlayingScene {
                     _ => {}
                 }
             }
+        } else {
+            self.lumi_flashes.push((pressed_note, false, until));
         }
+    }
+
+    /// Record this run (every expected note with its outcome) at song end.
+    /// Leaving a lesson rung returns to the page the lesson was started from.
+    fn lesson_exit(&self) -> NeothesiaEvent {
+        NeothesiaEvent::Back
+    }
+
+    /// Returns the recorded run (`None` when the song has no file to record it under).
+    fn save_run(&mut self, ctx: &mut Context) -> Option<crate::coach::recorder::RunRecord> {
+        let key = match (&self.lesson, &self.song.path) {
+            (Some(l), _) => l.play.song_key.clone(),
+            (None, Some(path)) => path.to_string_lossy().into_owned(),
+            (None, None) => return None,
+        };
+        let map = match &self.lesson {
+            Some(l) => Some((l.play.rh_track, l.play.lh_track)),
+            None => crate::coach::two_part_map(&self.song.file.tracks),
+        };
+        // A drill's time 0 is the start of its passage in the song.
+        let offset = self.lesson.as_ref().map_or(0.0, |l| l.play.time_offset);
+        let expected = crate::coach::recorder::expected_notes(
+            &self.song.file.tracks,
+            &self.song.config,
+            &ctx.config.piano_range(),
+            |n| self.lesson.as_ref().is_none_or(|l| l.play.is_scored(n)),
+            map,
+            offset,
+        );
+        let presses: Vec<(u8, f32)> = self.presses.iter().map(|(p, t)| (*p, *t + offset)).collect();
+        let timed = crate::coach::recorder::run_timed(self.wait_mode, self.run_disturbed);
+        let run = crate::coach::recorder::build_run(&key, self.speed_multiplier, timed, &expected, &presses);
+        if let Err(e) = ctx.song_library_db.save_run(&run) {
+            log::warn!("Could not save run: {e}");
+        }
+        self.run_reported = true;
+        let ev = crate::progress::events::run_event_from_record(&run, self.activity.active_secs(), self.run_devices(ctx));
+        if let Some(ev) = crate::progress::events::report_if_played(ev) {
+            ctx.progress_event(ev);
+        }
+        Some(run)
+    }
+
+    /// "Practice · Medium · Both hands · 100 % speed"
+    fn settings_label(&self, session: &crate::common::SessionConfig) -> String {
+        use crate::common::{DifficultyLevel, HandSelection};
+        let difficulty = match session.difficulty {
+            DifficultyLevel::Easy => "Easy",
+            DifficultyLevel::Medium => "Medium",
+            DifficultyLevel::Hard => "Hard",
+        };
+        let hands = match session.hand_selection {
+            HandSelection::Left => "Left hand",
+            HandSelection::Right => "Right hand",
+            HandSelection::Both => "Both hands",
+        };
+        format!(
+            "{} \u{00b7} {difficulty} \u{00b7} {hands} \u{00b7} {:.0} % speed",
+            session.mode.label(),
+            self.speed_multiplier * 100.0
+        )
     }
 
     fn create_score_data(&self) -> crate::scoring_data::ScoreData {
@@ -1180,1030 +680,57 @@ impl PlyPlayingScene {
             perfect_count: result.perfect_count,
             good_count: result.good_count,
             okay_count: result.okay_count,
+            summary: Default::default(),
         }
     }
 
-    /// Render the score panel in top-left corner with glassmorphism background
-    fn render_score_panel(&self) {
-        let score = self.live_score.score();
-        let streak = self.live_score.streak().current();
-        let accuracy = self.live_score.accuracy();
-
-        // Panel dimensions and position (top-left)
-        let panel_x = 32.0;
-        let panel_y = 32.0;
-        let panel_w = 220.0;
-        let panel_h = 140.0;
-
-        // Glassmorphism background (surface_container with transparency)
-        draw_rectangle(
-            panel_x,
-            panel_y,
-            panel_w,
-            panel_h,
-            Color::new(0.098, 0.098, 0.122, 0.85), // surface_container at 85% opacity
-        );
-
-        // Left accent border (2px primary color)
-        draw_rectangle(panel_x, panel_y, 3.0, panel_h, Self::COLOR_PRIMARY);
-
-        // "CURRENT SCORE" label (small, uppercase, on_surface_variant)
-        crate::scene::ply_fonts::draw_label(
-            "CURRENT SCORE",
-            panel_x + 16.0,
-            panel_y + 20.0,
-            10.0,
-            Self::COLOR_ON_SURFACE_VARIANT,
-        );
-
-        // Score number (large, primary color)
-        let score_text = format!("{}", score);
-        crate::scene::ply_fonts::draw_headline(
-            &score_text,
-            panel_x + 16.0,
-            panel_y + 55.0,
-            32.0,
-            Self::COLOR_PRIMARY,
-        );
-
-        // Streak and Accuracy row
-        let row_y = panel_y + 90.0;
-
-        // Streak label and value
-        crate::scene::ply_fonts::draw_label(
-            "STREAK",
-            panel_x + 16.0,
-            row_y,
-            8.0,
-            Self::COLOR_ON_SURFACE_VARIANT,
-        );
-        let streak_text = format!("x{}", streak);
-        crate::scene::ply_fonts::draw_body(
-            &streak_text,
-            panel_x + 16.0,
-            row_y + 18.0,
-            16.0,
-            Self::COLOR_SECONDARY,
-        );
-
-        // Separator line
-        draw_rectangle(
-            panel_x + 85.0,
-            row_y - 5.0,
-            1.0,
-            35.0,
-            Self::COLOR_OUTLINE_VARIANT,
-        );
-
-        // Accuracy label and value
-        crate::scene::ply_fonts::draw_label(
-            "ACCURACY",
-            panel_x + 95.0,
-            row_y,
-            8.0,
-            Self::COLOR_ON_SURFACE_VARIANT,
-        );
-        let accuracy_text = format!("{:.1}%", accuracy);
-        crate::scene::ply_fonts::draw_body(
-            &accuracy_text,
-            panel_x + 95.0,
-            row_y + 18.0,
-            16.0,
-            Self::COLOR_TERTIARY,
-        );
-    }
-
-    /// Render song title and session config bar in top-center
-    fn render_song_info(&self, mx: f32, my: f32, mouse_down: bool) {
-        let sw = vw();
-        let center_x = sw / 2.0;
-
-        let title_y = 16.0;
-        crate::scene::ply_fonts::draw_headline(
-            &self.song.file.name,
-            center_x - 150.0,
-            title_y,
-            18.0,
-            Self::COLOR_ON_SURFACE,
-        );
-
-        crate::scene::ply_fonts::draw_body(
-            "MIDI Performance",
-            center_x - 100.0,
-            title_y + 22.0,
-            10.0,
-            Self::COLOR_ON_SURFACE_VARIANT,
-        );
-
-        let bar_y = title_y + 40.0;
-        let bar_w = 420.0;
-        let bar_h = 44.0;
-        let bar_x = center_x - bar_w / 2.0;
-
-        draw_rectangle(bar_x, bar_y, bar_w, bar_h, Self::COLOR_SURFACE_CONTAINER);
-        draw_rectangle(
-            bar_x,
-            bar_y,
-            bar_w,
-            1.0,
-            Color::new(0.282, 0.278, 0.302, 0.2),
-        );
-        draw_rectangle(
-            bar_x,
-            bar_y + bar_h - 1.0,
-            bar_w,
-            1.0,
-            Color::new(0.282, 0.278, 0.302, 0.2),
-        );
-
-        let btn_h = 20.0;
-        let btn_y = bar_y + (bar_h - btn_h) / 2.0;
-        let mut cx = bar_x + 12.0;
-
-        crate::scene::ply_fonts::draw_label(
-            "SPEED",
-            cx,
-            bar_y + 8.0,
-            7.0,
-            Self::COLOR_ON_SURFACE_VARIANT,
-        );
-
-        draw_rectangle(cx, btn_y, btn_h, btn_h, Self::COLOR_SURFACE_VARIANT);
-        crate::scene::ply_fonts::draw_body(
-            "-",
-            cx + 7.0,
-            btn_y + 14.0,
-            14.0,
-            Self::COLOR_ON_SURFACE,
-        );
-
-        let speed = self.speed_multiplier();
-        let speed_pct = (speed * 100.0).round() as i32;
-        crate::scene::ply_fonts::draw_body(
-            &format!("{}%", speed_pct),
-            cx + 24.0,
-            btn_y + 14.0,
-            12.0,
-            Self::COLOR_PRIMARY,
-        );
-
-        draw_rectangle(cx + 62.0, btn_y, btn_h, btn_h, Self::COLOR_SURFACE_VARIANT);
-        crate::scene::ply_fonts::draw_body(
-            "+",
-            cx + 67.0,
-            btn_y + 14.0,
-            14.0,
-            Self::COLOR_ON_SURFACE,
-        );
-
-        cx += 92.0;
-
-        draw_rectangle(
-            cx,
-            bar_y + 6.0,
-            1.0,
-            bar_h - 12.0,
-            Self::COLOR_OUTLINE_VARIANT,
-        );
-        cx += 8.0;
-
-        let pause_r = 14.0;
-        let pause_cx = cx + pause_r;
-        let pause_cy = bar_y + bar_h / 2.0;
-        draw_circle(pause_cx, pause_cy, pause_r, Self::COLOR_PRIMARY);
-        if self.paused {
-            let ts = 7.0;
-            draw_line(
-                pause_cx - ts / 2.0,
-                pause_cy - ts / 2.0,
-                pause_cx + ts / 2.0,
-                pause_cy,
-                2.0,
-                Self::COLOR_SURFACE_CONTAINER,
-            );
-            draw_line(
-                pause_cx + ts / 2.0,
-                pause_cy,
-                pause_cx - ts / 2.0,
-                pause_cy + ts / 2.0,
-                2.0,
-                Self::COLOR_SURFACE_CONTAINER,
-            );
-            draw_line(
-                pause_cx - ts / 2.0,
-                pause_cy + ts / 2.0,
-                pause_cx - ts / 2.0,
-                pause_cy - ts / 2.0,
-                2.0,
-                Self::COLOR_SURFACE_CONTAINER,
-            );
-        } else {
-            let bw = 2.5;
-            let bh = 12.0;
-            let bg = 4.0;
-            draw_rectangle(
-                pause_cx - bg - bw,
-                pause_cy - bh / 2.0,
-                bw,
-                bh,
-                Self::COLOR_SURFACE_CONTAINER,
-            );
-            draw_rectangle(
-                pause_cx + bg,
-                pause_cy - bh / 2.0,
-                bw,
-                bh,
-                Self::COLOR_SURFACE_CONTAINER,
-            );
-        }
-
-        cx += pause_r * 2.0 + 8.0;
-
-        draw_rectangle(
-            cx,
-            bar_y + 6.0,
-            1.0,
-            bar_h - 12.0,
-            Self::COLOR_OUTLINE_VARIANT,
-        );
-        cx += 8.0;
-
-        let wait_w = 50.0;
-        let wait_color = if self.wait_mode {
-            Self::COLOR_PRIMARY
-        } else {
-            Self::COLOR_SURFACE_VARIANT
-        };
-        let wait_hover = mx >= cx && mx <= cx + wait_w && my >= bar_y && my <= bar_y + bar_h;
-        let wait_bg = if wait_hover && mouse_down {
-            Color::new(0.2, 0.2, 0.25, 1.0)
-        } else if self.wait_mode {
-            Color::new(0.145, 0.098, 0.2, 1.0)
-        } else {
-            wait_color
-        };
-        draw_rectangle(cx, bar_y + 4.0, wait_w, bar_h - 8.0, wait_bg);
-        draw_rectangle(
-            cx,
-            bar_y + 4.0,
-            wait_w,
-            bar_h - 8.0,
-            Color::new(wait_color.r, wait_color.g, wait_color.b, 0.5),
-        );
-        let wait_text_color = if self.wait_mode {
-            Self::COLOR_ON_SURFACE
-        } else {
-            Self::COLOR_ON_SURFACE_VARIANT
-        };
-        crate::scene::ply_fonts::draw_label(
-            "WAIT",
-            cx + 13.0,
-            bar_y + bar_h / 2.0 + 4.0,
-            10.0,
-            wait_text_color,
-        );
-
-        cx += wait_w + 6.0;
-
-        let loop_w = 50.0;
-        let loop_color = if self.looper_active {
-            Self::COLOR_SECONDARY
-        } else {
-            Self::COLOR_SURFACE_VARIANT
-        };
-        let loop_hover = mx >= cx && mx <= cx + loop_w && my >= bar_y && my <= bar_y + bar_h;
-        let loop_bg = if loop_hover && mouse_down {
-            Color::new(0.2, 0.2, 0.25, 1.0)
-        } else if self.looper_active {
-            Color::new(0.098, 0.145, 0.2, 1.0)
-        } else {
-            loop_color
-        };
-        draw_rectangle(cx, bar_y + 4.0, loop_w, bar_h - 8.0, loop_bg);
-        draw_rectangle(
-            cx,
-            bar_y + 4.0,
-            loop_w,
-            bar_h - 8.0,
-            Color::new(loop_color.r, loop_color.g, loop_color.b, 0.5),
-        );
-        let loop_text_color = if self.looper_active {
-            Self::COLOR_ON_SURFACE
-        } else {
-            Self::COLOR_ON_SURFACE_VARIANT
-        };
-        crate::scene::ply_fonts::draw_label(
-            "LOOP",
-            cx + 11.0,
-            bar_y + bar_h / 2.0 + 4.0,
-            10.0,
-            loop_text_color,
-        );
-
-        cx += loop_w + 8.0;
-
-        draw_rectangle(
-            cx,
-            bar_y + 6.0,
-            1.0,
-            bar_h - 12.0,
-            Self::COLOR_OUTLINE_VARIANT,
-        );
-        cx += 8.0;
-
-        let settings_r = 12.0;
-        draw_circle(
-            cx + settings_r,
-            bar_y + bar_h / 2.0,
-            settings_r,
-            Self::COLOR_SURFACE_VARIANT,
-        );
-        crate::scene::ply_fonts::draw_body(
-            "⚙",
-            cx + settings_r - 6.0,
-            bar_y + bar_h / 2.0 + 5.0,
-            12.0,
-            Self::COLOR_ON_SURFACE_VARIANT,
-        );
-    }
-
-    /// Handle clicks on pause and settings buttons in the session config bar
-    fn handle_song_info_click(
-        &mut self,
-        mx: f32,
-        my: f32,
-        mouse_just_pressed: bool,
-        ctx: &mut MacroquadContext,
-    ) -> Option<NeothesiaEvent> {
-        if !mouse_just_pressed {
-            return None;
-        }
-
-        let sw = vw();
-        let center_x = sw / 2.0;
-        let title_y = 16.0;
-        let bar_y = title_y + 40.0;
-        let bar_w = 420.0;
-        let bar_h = 44.0;
-        let bar_x = center_x - bar_w / 2.0;
-
-        if my < bar_y || my > bar_y + bar_h || mx < bar_x || mx > bar_x + bar_w {
-            return None;
-        }
-
-        let btn_h = 20.0;
-        let btn_y = bar_y + (bar_h - btn_h) / 2.0;
-        let mut cx = bar_x + 12.0;
-
-        if mx >= cx && mx <= cx + btn_h && my >= btn_y && my <= btn_y + btn_h {
-            let current_speed = ctx.config.speed_multiplier();
-            ctx.config.set_speed_multiplier(current_speed - 0.1);
-            return None;
-        }
-
-        if mx >= cx + 62.0 && mx <= cx + 62.0 + btn_h && my >= btn_y && my <= btn_y + btn_h {
-            let current_speed = ctx.config.speed_multiplier();
-            ctx.config.set_speed_multiplier(current_speed + 0.1);
-            return None;
-        }
-
-        cx += 92.0;
-        cx += 8.0;
-
-        let pause_r = 14.0;
-        let pause_cx = cx + pause_r;
-        let pause_cy = bar_y + bar_h / 2.0;
-        let pause_dist = ((mx - pause_cx).powi(2) + (my - pause_cy).powi(2)).sqrt();
-        if pause_dist <= pause_r {
-            self.paused = !self.paused;
-            return None;
-        }
-
-        cx += pause_r * 2.0 + 8.0;
-        cx += 8.0;
-
-        let wait_w = 50.0;
-        if mx >= cx && mx <= cx + wait_w {
-            self.wait_mode = !self.wait_mode;
-            self.song.config.wait_mode = self.wait_mode;
-            if !self.wait_mode {
-                self.waiting_for_notes.clear();
-            }
-            return None;
-        }
-
-        cx += wait_w + 6.0;
-
-        let loop_w = 50.0;
-        if mx >= cx && mx <= cx + loop_w {
-            self.looper_active = !self.looper_active;
-            if self.looper_active {
-                let start = if self.looper_start > 0.0 {
-                    self.looper_start
-                } else {
-                    self.playback_time.max(0.0)
-                };
-                let end = if self.looper_end > self.looper_start {
-                    self.looper_end
-                } else {
-                    (self.playback_time + 5.0).min(self.song_length)
-                };
-                self.looper_start = start;
-                self.looper_end = end;
-            }
-            return None;
-        }
-
-        cx += loop_w + 8.0;
-        cx += 8.0;
-
-        let settings_r = 12.0;
-        let settings_cx = cx + settings_r;
-        let settings_cy = bar_y + bar_h / 2.0;
-        let settings_dist = ((mx - settings_cx).powi(2) + (my - settings_cy).powi(2)).sqrt();
-        if settings_dist <= settings_r {
-            self.paused = true;
-            ctx.resume_playback_time = Some(self.playback_time);
-            ctx.resume_song = Some(self.song.clone());
-            return Some(NeothesiaEvent::ShowSettings);
-        }
-
-        None
-    }
-
-    /// Render vertical timeline progress bar on left side
-    fn render_vertical_timeline(&self, mx: f32, my: f32, mouse_down: bool) {
-        let screen_h = vh();
-        let center_y = screen_h / 2.0;
-
-        let timeline_x = 40.0;
-        let timeline_top = center_y - 200.0;
-        let timeline_bottom = center_y + 200.0;
-        let timeline_h = timeline_bottom - timeline_top;
-
-        let current_time = self.playback_time.max(0.0);
-        let remaining_time = (self.song_length - self.playback_time).max(0.0);
-
-        crate::scene::ply_fonts::draw_mono(
-            &Self::format_time(remaining_time),
-            timeline_x - 5.0,
-            timeline_top - 14.0,
-            10.0,
-            Self::COLOR_ON_SURFACE_VARIANT,
-        );
-
-        crate::scene::ply_fonts::draw_mono(
-            &Self::format_time(current_time),
-            timeline_x - 5.0,
-            timeline_bottom + 8.0,
-            10.0,
-            Self::COLOR_PRIMARY,
-        );
-
-        draw_rectangle(
-            timeline_x - 2.0,
-            timeline_top,
-            4.0,
-            timeline_h,
-            Self::COLOR_SURFACE_CONTAINER_HIGHEST,
-        );
-
-        if self.looper_active {
-            let loop_start_y =
-                timeline_bottom - (self.looper_start / self.song_length) * timeline_h;
-            let loop_end_y = timeline_bottom - (self.looper_end / self.song_length) * timeline_h;
-
-            draw_rectangle(
-                timeline_x - 4.0,
-                loop_end_y,
-                8.0,
-                loop_start_y - loop_end_y,
-                Color::new(0.373, 0.620, 1.0, 0.15),
-            );
-
-            let start_hover = (mx - timeline_x).abs() < 12.0 && (my - loop_start_y).abs() < 8.0;
-            let start_r = if start_hover { 7.0 } else { 5.0 };
-            draw_rectangle(
-                timeline_x - 12.0,
-                loop_start_y - 2.0,
-                24.0,
-                4.0,
-                Self::COLOR_SECONDARY,
-            );
-            draw_circle(timeline_x, loop_start_y, start_r, Self::COLOR_SECONDARY);
-
-            let end_hover = (mx - timeline_x).abs() < 12.0 && (my - loop_end_y).abs() < 8.0;
-            let end_r = if end_hover { 7.0 } else { 5.0 };
-            draw_rectangle(
-                timeline_x - 12.0,
-                loop_end_y - 2.0,
-                24.0,
-                4.0,
-                Self::COLOR_SECONDARY,
-            );
-            draw_circle(timeline_x, loop_end_y, end_r, Self::COLOR_SECONDARY);
-        }
-
-        let progress = self.percentage();
-        let fill_h = timeline_h * progress;
-        draw_rectangle(
-            timeline_x - 2.0,
-            timeline_bottom - fill_h,
-            4.0,
-            fill_h,
-            Self::COLOR_PRIMARY,
-        );
-
-        let thumb_y = timeline_bottom - fill_h;
-        draw_circle(timeline_x, thumb_y, 8.0, Self::COLOR_PRIMARY);
-        draw_circle(
-            timeline_x,
-            thumb_y,
-            12.0,
-            Color::new(0.859, 0.565, 1.0, 0.3),
-        );
-    }
-
-    fn handle_vertical_timeline_click(
-        &mut self,
-        mx: f32,
-        my: f32,
-        mouse_down: bool,
-        mouse_just_pressed: bool,
-    ) {
-        let screen_h = vh();
-        let center_y = screen_h / 2.0;
-        let timeline_x = 40.0;
-        let timeline_top = center_y - 200.0;
-        let timeline_bottom = center_y + 200.0;
-        let timeline_h = timeline_bottom - timeline_top;
-
-        if mx < timeline_x - 20.0 || mx > timeline_x + 20.0 {
-            if !mouse_down {
-                self.is_seeking = false;
-                self.is_dragging_looper_start = false;
-                self.is_dragging_looper_end = false;
-            }
-            return;
-        }
-
-        if my < timeline_top - 20.0 || my > timeline_bottom + 20.0 {
-            if !mouse_down {
-                self.is_seeking = false;
-                self.is_dragging_looper_start = false;
-                self.is_dragging_looper_end = false;
-            }
-            return;
-        }
-
-        let y_to_time = |y: f32| -> f32 {
-            let p = ((timeline_bottom - y) / timeline_h).clamp(0.0, 1.0);
-            p * self.song_length
-        };
-
-        if self.looper_active && mouse_just_pressed {
-            let loop_start_y =
-                timeline_bottom - (self.looper_start / self.song_length) * timeline_h;
-            let loop_end_y = timeline_bottom - (self.looper_end / self.song_length) * timeline_h;
-
-            if (my - loop_start_y).abs() < 10.0 {
-                self.is_dragging_looper_start = true;
-                self.is_seeking = false;
-                return;
-            }
-            if (my - loop_end_y).abs() < 10.0 {
-                self.is_dragging_looper_end = true;
-                self.is_seeking = false;
-                return;
-            }
-        }
-
-        if self.is_dragging_looper_start && mouse_down {
-            let new_start = y_to_time(my);
-            if new_start > self.looper_end {
-                self.looper_start = self.looper_end;
-            } else {
-                self.looper_start = new_start;
-            }
-            return;
-        }
-
-        if self.is_dragging_looper_end && mouse_down {
-            let new_end = y_to_time(my);
-            if new_end < self.looper_start {
-                self.looper_end = self.looper_start;
-            } else {
-                self.looper_end = new_end;
-            }
-            return;
-        }
-
-        if mouse_just_pressed {
-            self.is_seeking = true;
-        }
-
-        if self.is_seeking && mouse_down {
-            let p = ((timeline_bottom - my) / timeline_h).clamp(0.0, 1.0);
-            self.set_percentage(p);
-            if let Some(waterfall) = &mut self.waterfall {
-                waterfall.update(self.playback_time);
-            }
-        }
-
-        if !mouse_down {
-            self.is_seeking = false;
-            self.is_dragging_looper_start = false;
-            self.is_dragging_looper_end = false;
-        }
-    }
-
-    /// Render latest timing quality feedback on top-right
-    fn render_timing_feedback(&self) {
-        if let Some(quality) = &self.last_timing_quality {
-            let (text, color) = match quality {
-                TimingQuality::Perfect => ("PERFECT", Color::new(1.0, 0.843, 0.0, 1.0)), // Gold
-                TimingQuality::Good => ("GOOD", Color::new(0.0, 1.0, 0.0, 1.0)),         // Green
-                TimingQuality::Okay => ("OKAY", Color::new(0.0, 0.533, 1.0, 1.0)),       // Blue
-                TimingQuality::Miss => ("MISS", Color::new(1.0, 0.0, 0.0, 1.0)),         // Red
-            };
-
-            let screen_w = vw();
-            let panel_y = 32.0;
-            let panel_x = screen_w - 200.0;
-            let panel_w = 160.0;
-            let panel_h = 80.0;
-
-            // Background panel
-            draw_rectangle(
-                panel_x,
-                panel_y,
-                panel_w,
-                panel_h,
-                Color::new(0.098, 0.098, 0.122, 0.85), // surface_container at 85% opacity
-            );
-
-            // Right accent border (colored by quality)
-            draw_rectangle(panel_x + panel_w - 3.0, panel_y, 3.0, panel_h, color);
-
-            // "LAST NOTE" label
-            crate::scene::ply_fonts::draw_label(
-                "LAST NOTE",
-                panel_x + 12.0,
-                panel_y + 20.0,
-                10.0,
-                Self::COLOR_ON_SURFACE_VARIANT,
-            );
-
-            // Quality text (large, colored)
-            crate::scene::ply_fonts::draw_headline(
-                text,
-                panel_x + 12.0,
-                panel_y + 55.0,
-                28.0,
-                color,
-            );
-        }
-    }
-
-    /// Render MIDI log overlay on right side
-    fn render_midi_log(&self) {
-        // Only show if there are recent MIDI events (placeholder for now)
-        let screen_w = vw();
-        let screen_h = vh();
-
-        let log_x = screen_w - 180.0;
-        let log_y = screen_h / 2.0 - 80.0;
-        let log_w = 160.0;
-        let log_h = 160.0;
-
-        // Sample MIDI events (in real implementation, these would come from actual MIDI input)
-        let events = [
-            ("NOTE_ON 64 VEL:98", Self::COLOR_PRIMARY),
-            ("NOTE_ON 67 VEL:102", Self::COLOR_SECONDARY),
-            ("NOTE_OFF 64 VEL:0", Self::COLOR_PRIMARY),
-            ("CC_SUSTAIN 127", Self::COLOR_TERTIARY),
-        ];
-
-        for (i, (text, color)) in events.iter().enumerate() {
-            let event_y = log_y + (i as f32) * 35.0;
-            let opacity = 0.9 - (i as f32) * 0.15;
-
-            // Event background
-            draw_rectangle(
-                log_x,
-                event_y,
-                log_w,
-                28.0,
-                Color::new(0.0, 0.0, 0.0, 0.6 * opacity),
-            );
-
-            // Right accent border
-            draw_rectangle(
-                log_x + log_w - 2.0,
-                event_y,
-                2.0,
-                28.0,
-                Color::new(color.r, color.g, color.b, opacity),
-            );
-
-            // Event text
-            crate::scene::ply_fonts::draw_mono(
-                text,
-                log_x + 8.0,
-                event_y + 18.0,
-                9.0,
-                Color::new(color.r, color.g, color.b, opacity),
-            );
-        }
-    }
-
-    /// Render close button in top-right corner
-    fn render_close_button(&self, mx: f32, my: f32, mouse_down: bool) {
-        let screen_w = vw();
-        let btn_x = screen_w - 60.0;
-        let btn_y = 32.0;
-        let btn_size = 40.0;
-
-        // Button background (surface_container_highest)
-        draw_rectangle(
-            btn_x,
-            btn_y,
-            btn_size,
-            btn_size,
-            Self::COLOR_SURFACE_CONTAINER_HIGHEST,
-        );
-
-        // Hover effect
-        if mx >= btn_x && mx <= btn_x + btn_size && my >= btn_y && my <= btn_y + btn_size {
-            draw_rectangle(
-                btn_x,
-                btn_y,
-                btn_size,
-                btn_size,
-                Color::new(1.0, 0.431, 0.502, 0.2),
-            );
-        }
-
-        // X icon
-        let icon_size = 14.0;
-        let icon_x = btn_x + (btn_size - icon_size) / 2.0;
-        let icon_y = btn_y + (btn_size - icon_size) / 2.0;
-
-        draw_line(
-            icon_x,
-            icon_y,
-            icon_x + icon_size,
-            icon_y + icon_size,
-            2.0,
-            Self::COLOR_ON_SURFACE,
-        );
-        draw_line(
-            icon_x + icon_size,
-            icon_y,
-            icon_x,
-            icon_y + icon_size,
-            2.0,
-            Self::COLOR_ON_SURFACE,
-        );
-    }
-
-    /// Handle close button click
-    fn handle_close_button_click(&self, mx: f32, my: f32) -> Option<NeothesiaEvent> {
-        let screen_w = vw();
-        let btn_x = screen_w - 60.0;
-        let btn_y = 32.0;
-        let btn_size = 40.0;
-
-        if mx >= btn_x && mx <= btn_x + btn_size && my >= btn_y && my <= btn_y + btn_size {
-            let entry = song_entry_from_song(&self.song);
-            Some(NeothesiaEvent::ShowSongSelected {
-                song: self.song.clone(),
-                entry,
-            })
-        } else {
-            None
-        }
-    }
-
-    fn handle_top_bar_click(
-        &mut self,
-        ctx: &mut MacroquadContext,
-        mx: f32,
-        my: f32,
-    ) -> Option<NeothesiaEvent> {
-        let sw = vw();
-        let btn_size = Self::TOP_BAR_H;
-
-        // ── Back button ──
-        if mx >= 0.0 && mx <= btn_size && my >= 0.0 && my <= btn_size {
-            let entry = song_entry_from_song(&self.song);
-            return Some(NeothesiaEvent::ShowSongSelected {
-                song: self.song.clone(),
-                entry,
-            });
-        }
-
-        // ── Speed controls ──
-        let group_w = 170.0;
-        let gap = 20.0;
-        let total_w = group_w * 2.0 + gap;
-        let start_x = (sw - total_w) / 2.0;
-        let speed_x = start_x;
-
-        if mx >= speed_x + 50.0 && mx <= speed_x + 85.0 && my >= 3.0 && my <= 27.0 {
-            ctx.config
-                .set_speed_multiplier(ctx.config.speed_multiplier() - 0.1);
-        }
-        if mx >= speed_x + 135.0 && mx <= speed_x + 170.0 && my >= 3.0 && my <= 27.0 {
-            ctx.config
-                .set_speed_multiplier(ctx.config.speed_multiplier() + 0.1);
-        }
-
-        // ── Gain controls ──
-        let gain_x = start_x + group_w + gap;
-        if mx >= gain_x + 50.0 && mx <= gain_x + 85.0 && my >= 3.0 && my <= 27.0 {
-            self.runtime_gain = (self.runtime_gain - 0.1).max(0.0);
-            ctx.output_manager.connection().set_gain(self.runtime_gain);
-        }
-        if mx >= gain_x + 135.0 && mx <= gain_x + 170.0 && my >= 3.0 && my <= 27.0 {
-            self.runtime_gain += 0.1;
-            ctx.output_manager.connection().set_gain(self.runtime_gain);
-        }
-
-        // ── Right buttons ──
-        let mut rx = sw;
-
-        // Play / Pause
-        rx -= btn_size;
-        if mx >= rx && mx <= rx + btn_size && my >= 0.0 && my <= btn_size {
-            self.paused = !self.paused;
-        }
-
-        // Looper toggle
-        rx -= btn_size;
-        if mx >= rx && mx <= rx + btn_size && my >= 0.0 && my <= btn_size {
-            self.looper_active = !self.looper_active;
-            if self.looper_active && self.looper_start == 0.0 && self.looper_end == 0.0 {
-                self.looper_start = self.playback_time.max(0.0);
-                self.looper_end = (self.playback_time + 5.0).min(self.song_length);
-            }
-        }
-
-        // Wait mode toggle
-        rx -= btn_size;
-        if mx >= rx && mx <= rx + btn_size && my >= 0.0 && my <= btn_size {
-            self.wait_mode = !self.wait_mode;
-            self.song.config.wait_mode = self.wait_mode;
-        }
-
-        None
-    }
-
-    fn handle_progress_bar_click(
-        &mut self,
-        mx: f32,
-        my: f32,
-        mouse_down: bool,
-        mouse_just_pressed: bool,
-    ) {
-        let sw = vw();
-        let bar_y = Self::TOP_BAR_H;
-        let bar_h = Self::PROGRESS_BAR_H;
-
-        if !mouse_down {
-            self.is_seeking = false;
-            self.is_dragging_looper_start = false;
-            self.is_dragging_looper_end = false;
-            return;
-        }
-
-        // Check looper handle dragging
-        if self.looper_active && self.song_length > 0.0 {
-            let loop_start_x = (self.looper_start / self.song_length) * sw;
-            let loop_end_x = (self.looper_end / self.song_length) * sw;
-
-            if self.is_dragging_looper_start {
-                let p = (mx / sw).clamp(0.0, 1.0);
-                let new_time = p * self.song_length;
-                if new_time < self.looper_end - 0.5 {
-                    self.looper_start = new_time;
-                }
-                return;
-            }
-
-            if self.is_dragging_looper_end {
-                let p = (mx / sw).clamp(0.0, 1.0);
-                let new_time = p * self.song_length;
-                if new_time > self.looper_start + 0.5 {
-                    self.looper_end = new_time;
-                }
-                return;
-            }
-
-            // Start dragging on mouse press near handles
-            if mouse_just_pressed {
-                if (loop_start_x - mx).abs() < 10.0 {
-                    self.is_dragging_looper_start = true;
-                    return;
-                }
-                if (loop_end_x - mx).abs() < 10.0 {
-                    self.is_dragging_looper_end = true;
-                    return;
-                }
-            }
-        }
-
-        // Regular seek
-        if my >= bar_y && my <= bar_y + bar_h {
-            if mouse_just_pressed {
-                self.is_seeking = true;
-            }
-            if self.is_seeking {
-                let p = (mx / sw).clamp(0.0, 1.0);
-                self.set_percentage(p);
-                if let Some(waterfall) = &mut self.waterfall {
-                    waterfall.update(self.playback_time);
-                }
-            }
-        }
-    }
 }
 
-impl PlyScene for PlyPlayingScene {
-    fn update(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent> {
+impl PlyPlayingScene {
+    fn update_inner(&mut self, ctx: &mut Context, delta: Duration) -> Option<NeothesiaEvent> {
         use midi_file::midly::{num::u7, MidiMessage};
 
         let dt = delta.as_secs_f32();
         let (mouse_x, mouse_y) = vmouse();
         let mouse_down = is_mouse_button_down(MouseButton::Left);
-        let mouse_just_pressed = is_mouse_button_pressed(MouseButton::Left);
 
         if self.waterfall.is_none() {
             self.initialize_waterfall(ctx);
+            // A new scene starts unmuted at its own volume, whatever the last one left the
+            // output at (a mute from the previous song, a corrupt config volume).
+            self.apply_gain(ctx);
         }
 
-        // ── Keyboard shortcuts ──
-        if is_key_pressed(KeyCode::Escape) {
-            self.paused = true;
-            ctx.resume_playback_time = Some(self.playback_time);
-            let entry = song_entry_from_song(&self.song);
-            return Some(NeothesiaEvent::ShowSongSelected {
-                song: self.song.clone(),
-                entry,
-            });
-        }
-        if is_key_pressed(KeyCode::Space) {
-            self.paused = !self.paused;
-        }
-
-        // Arrow keys: speed adjustment
-        if is_key_pressed(KeyCode::Up) {
-            ctx.config
-                .set_speed_multiplier(ctx.config.speed_multiplier() + 0.1);
-        }
-        if is_key_pressed(KeyCode::Down) {
-            ctx.config
-                .set_speed_multiplier(ctx.config.speed_multiplier() - 0.1);
-        }
-        self.speed_multiplier = ctx.config.speed_multiplier();
-
-        // ── Close button click handling ──
-        if mouse_just_pressed {
-            if let Some(event) = self.handle_close_button_click(mouse_x, mouse_y) {
-                self.paused = true;
-                ctx.resume_playback_time = Some(self.playback_time);
+        // ── Keyboard shortcuts and HUD actions ──
+        let mut hud = std::mem::take(&mut self.hud);
+        let actions = hud.update(dt, &self.hud_view());
+        self.hud = hud;
+        for action in actions {
+            if let Some(event) = self.apply_action(ctx, action) {
                 return Some(event);
             }
-        }
-
-        // ── Song info button click handling (pause, settings) ──
-        if mouse_just_pressed {
-            if let Some(event) =
-                self.handle_song_info_click(mouse_x, mouse_y, mouse_just_pressed, ctx)
-            {
-                return Some(event);
-            }
-        }
-
-        // ── Vertical timeline seek interaction ──
-        if mouse_just_pressed || mouse_down {
-            self.handle_vertical_timeline_click(mouse_x, mouse_y, mouse_down, mouse_just_pressed);
         }
 
         // ── Playback advancement ──
-        if !self.paused && !self.is_seeking {
-            let speed = ctx.config.speed_multiplier();
+        self.lumi_excuse_range = if ctx.lumi_excuse { ctx.lumi.range() } else { None };
+        let excuse_range = self.lumi_excuse_range;
+        let excused_range = move |n: u8| excuse_range.is_some_and(|(lo, hi)| n < lo || n > hi);
+        // Notes that became out of range after a shift no longer block wait mode.
+        self.waiting_for_notes.retain(|n, _| !excused_range(*n));
+        if !self.paused && !self.hud.is_scrubbing() {
+            let speed = self.speed_multiplier;
 
             // Wait mode: don't advance if we're waiting for notes
             let blocked_by_wait = if self.wait_mode {
                 if let Some(waterfall) = &self.waterfall {
-                    let active = waterfall.get_active_notes();
-                    for (note, _) in &active {
-                        if !self.waiting_for_notes.contains(note) {
-                            self.waiting_for_notes.insert(*note);
-                        }
-                    }
-                    !self.waiting_for_notes.is_empty()
+                    let due = match &self.lesson {
+                        // Only the active hand's notes hold the song back in a lesson.
+                        Some(l) => waterfall.get_due_notes_where(|n| l.play.is_scored(n)),
+                        None => waterfall.get_due_notes_where(|_| true),
+                    };
+                    let due: Vec<logic::DueNote> =
+                        due.into_iter().filter(|(note, _)| !excused_range(*note)).collect();
+                    logic::wait_blocked(&mut self.waiting_for_notes, &mut self.wait_satisfied, &due)
                 } else {
                     false
                 }
@@ -2221,16 +748,23 @@ impl PlyScene for PlyPlayingScene {
                 && self.playback_time > self.looper_end
                 && self.looper_end > self.looper_start
             {
+                self.run_disturbed = true;
                 self.playback_time = self.looper_start;
             }
         }
 
+
+        let lesson_auto_notes = self.lesson.as_ref().map(|l| self.auto_hand_active_notes(l));
         if let Some(waterfall) = &mut self.waterfall {
             waterfall.update(self.playback_time);
 
             // Waterfall audio and learn mode
-            if !self.paused && !self.is_seeking {
-                let active_notes = waterfall.get_active_notes();
+            if !self.paused && !self.hud.is_scrubbing() {
+                // In a lesson the game plays only the hand the player is not playing.
+                let active_notes = match lesson_auto_notes {
+                    Some(auto) => auto,
+                    None => waterfall.get_active_notes(),
+                };
                 let mut current_notes = std::collections::HashSet::new();
 
                 // Trigger NoteOn for new active notes
@@ -2268,6 +802,9 @@ impl PlyScene for PlyPlayingScene {
                 for note in upcoming_notes {
                     self.piano_keyboard.highlight_key(note, true);
                 }
+            } else {
+                // Paused or seeking: the notes the game was playing must not ring on.
+                Self::release_notes(&mut self.active_waterfall_notes, &mut self.piano_keyboard, ctx);
             }
         }
 
@@ -2287,14 +824,13 @@ impl PlyScene for PlyPlayingScene {
                     true,
                 ) {
                     for note in notes {
-                        self.process_note_hit(note);
+                        self.process_note_hit(note, 0.0);
                         let message = MidiMessage::NoteOn {
                             key: u7::new(note),
                             vel: u7::new(100),
                         };
                         ctx.output_manager
-                            .connection()
-                            .midi_event(0u8.into(), message);
+                            .play_player_note(ctx.config.touch(), 0, message);
                     }
                 }
             } else if !mouse_down && self.mouse_was_pressed {
@@ -2309,8 +845,7 @@ impl PlyScene for PlyPlayingScene {
                             vel: u7::new(0),
                         };
                         ctx.output_manager
-                            .connection()
-                            .midi_event(0u8.into(), message);
+                            .play_player_note(ctx.config.touch(), 0, message);
                     }
                 }
             } else if mouse_down && self.mouse_was_pressed {
@@ -2324,8 +859,7 @@ impl PlyScene for PlyPlayingScene {
                             vel: u7::new(100),
                         };
                         ctx.output_manager
-                            .connection()
-                            .midi_event(0u8.into(), message);
+                            .play_player_note(ctx.config.touch(), 0, message);
                     }
                 }
             }
@@ -2334,18 +868,119 @@ impl PlyScene for PlyPlayingScene {
         self.mouse_was_pressed = mouse_down;
 
         self.effects.update(delta);
+        self.feedback.update(dt);
+        self.feedback.note_streak(self.live_score.streak().current());
+        self.feed_lumi(ctx);
 
         if !self.paused && !self.looper_active && self.playback_time >= self.song_length {
+            let run = self.save_run(ctx);
+            if let Some(lesson) = &self.lesson {
+                let all: Vec<midi_file::MidiNote> = self
+                    .song
+                    .file
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.notes.iter().cloned())
+                    .collect();
+                let expected = crate::scene::courses::scored_notes(
+                    &all,
+                    lesson.play.active,
+                    lesson.play.rh_track,
+                    lesson.play.lh_track,
+                );
+                let accuracy = crate::scene::courses::rung_accuracy(&expected, &lesson.hits, lesson.play.speed);
+                return Some(NeothesiaEvent::LessonRungDone { accuracy });
+            }
+            let mut score_data = self.create_score_data();
+            if let Some(run) = &run {
+                score_data.summary = crate::scoring::run_summary::RunSummary::from_run(
+                    run,
+                    self.song_length,
+                    self.activity.active_secs(),
+                    self.settings_label(&ctx.session),
+                );
+            }
             return Some(NeothesiaEvent::ShowScore {
                 song: self.song.clone(),
-                score_data: self.create_score_data(),
+                score_data,
             });
         }
 
         None
     }
 
-    fn handle_midi_event(&mut self, _channel: u8, message: &midi_file::midly::MidiMessage) {
+    /// Devices that took part in the run, for the "used" achievements.
+    fn run_devices(&self, ctx: &Context) -> Vec<crate::progress::events::Feature> {
+        use crate::progress::events::Feature;
+        let mut v = Vec::new();
+        if ctx.lumi.lights_available() {
+            v.push(Feature::Lumi);
+        }
+        let mic = ctx
+            .midi_input
+            .devices()
+            .iter()
+            .any(|(info, settings, present)| info.id.0 == devices::MIC_ID && settings.enabled && *present);
+        if mic && !self.presses.is_empty() {
+            v.push(Feature::Microphone);
+        }
+        v
+    }
+
+    /// A run left before its end: report what was played if it was at least 30 s.
+    fn report_early_exit(&mut self, ctx: &mut Context) {
+        if self.run_reported {
+            return;
+        }
+        self.run_reported = true;
+        if !crate::progress::xp::counts_as_play(self.activity.active_secs()) {
+            return;
+        }
+        let key = match (&self.lesson, &self.song.path) {
+            (Some(l), _) => l.play.song_key.clone(),
+            (None, Some(path)) => path.to_string_lossy().into_owned(),
+            (None, None) => return,
+        };
+        let score = self.live_score.to_score_data();
+        let hit = score.total_notes.saturating_sub(score.miss_count);
+        let timed = crate::coach::recorder::run_timed(self.wait_mode, self.run_disturbed);
+        let ev = crate::progress::events::partial_run_event(
+            &key,
+            timed,
+            self.speed_multiplier,
+            self.activity.active_secs(),
+            score.total_notes,
+            hit,
+            score.max_streak,
+            self.run_devices(ctx),
+        );
+        if let Some(ev) = crate::progress::events::report_if_played(ev) {
+            ctx.progress_event(ev);
+        }
+    }
+}
+
+impl PlyScene for PlyPlayingScene {
+    fn update(&mut self, ctx: &mut Context, delta: Duration) -> Option<NeothesiaEvent> {
+        // A long stall (window drag, debugger) is not play time.
+        self.activity.tick(delta.as_secs_f32().min(0.5), self.paused);
+        let event = self.update_inner(ctx, delta);
+        if matches!(&event, Some(e) if !matches!(e, NeothesiaEvent::MidiInput { .. })) {
+            self.report_early_exit(ctx);
+        }
+        event
+    }
+
+    fn handle_midi_event(&mut self, channel: u8, message: &midi_file::midly::MidiMessage) {
+        self.handle_midi_event_at(channel, message, 0.0);
+    }
+
+    fn handle_midi_event_at(
+        &mut self,
+        _channel: u8,
+        message: &midi_file::midly::MidiMessage,
+        time_offset_secs: f64,
+    ) {
         use midi_file::midly::MidiMessage;
 
         log::debug!("[SCENE-MIDI] PlayingScene got: {:?}", message);
@@ -2353,7 +988,7 @@ impl PlyScene for PlyPlayingScene {
         match message {
             MidiMessage::NoteOn { key, vel } => {
                 let note = key.as_int();
-                self.process_note_hit(note);
+                self.process_note_hit(note, time_offset_secs);
                 self.piano_keyboard.handle_note_event(note, vel.as_int());
             }
             MidiMessage::NoteOff { key, .. } => {
@@ -2371,11 +1006,12 @@ impl PlyScene for PlyPlayingScene {
         }
     }
 
-    fn render(&mut self, _ctx: &mut MacroquadContext) {
+    fn render(&mut self, _ctx: &mut Context) {
         clear_background(Self::COLOR_BACKGROUND);
 
-        let (mx, my) = vmouse();
-        let mouse_down = is_mouse_button_down(MouseButton::Left);
+        // A few pixels of shake on the song only; the HUD stays steady and so does the pointer.
+        let (shake_x, shake_y) = self.effects.shake().offset();
+        crate::gfx::set_shake(shake_x * 5.0, shake_y * 5.0);
 
         if let Some(waterfall) = &mut self.waterfall {
             let sw = vw();
@@ -2383,12 +1019,19 @@ impl PlyScene for PlyPlayingScene {
             waterfall.render_ply(0.0, 0.0, sw, sh);
         }
         self.piano_keyboard.render();
+        let (range, shift, hint) = self.lumi_overlay;
+        self.piano_keyboard.render_lumi_range(range, shift, hint);
+        self.feedback.render();
 
-        self.render_score_panel();
-        self.render_timing_feedback();
-        self.render_song_info(mx, my, mouse_down);
-        self.render_vertical_timeline(mx, my, mouse_down);
-        self.render_close_button(mx, my, mouse_down);
+        // Milestone flash: a tint over the song.
+        let (r, g, b, a) = self.effects.flash().color();
+        if a > 0.0 {
+            draw_rectangle(0.0, 0.0, vw(), vh(), Color::new(r, g, b, a * 0.3));
+        }
+
+        crate::gfx::set_shake(0.0, 0.0);
+        let view = self.hud_view();
+        self.hud.render(&view);
     }
 }
 
@@ -2397,8 +1040,10 @@ pub struct PlyFreeplayScene {
     song: Option<Song>,
     piano_keyboard: PianoKeyboardRenderer,
     mouse_was_pressed: bool,
-    soundfonts: Vec<crate::output_manager::SoundFontEntry>,
-    current_soundfont_index: usize,
+    banks: Vec<crate::sound::bank::BankEntry>,
+    preset_cache: crate::sound::catalog::PresetCache,
+    /// Bank file and preset that sound now.
+    selected: Option<(std::path::PathBuf, (u16, u16))>,
     audio_gain: f32,
     header: Header,
     pending_nav_event: Option<NeothesiaEvent>,
@@ -2407,10 +1052,12 @@ pub struct PlyFreeplayScene {
     sidebar_dec_hover: bool,
     sidebar_inc_hover: bool,
     sidebar_btn_y: f32,
+    /// Seconds spent in Freeplay, reported to progression on leaving.
+    active_secs: f32,
 }
 
 impl PlyFreeplayScene {
-    pub fn new(song: Option<Song>, ctx: &mut MacroquadContext) -> Self {
+    pub fn new(song: Option<Song>, ctx: &mut Context) -> Self {
         let config = Config::new();
         let range = config.piano_range();
         let keyboard_range = piano_layout::KeyboardRange::new(range.clone());
@@ -2419,25 +1066,33 @@ impl PlyFreeplayScene {
 
         let piano_keyboard = PianoKeyboardRenderer::new(layout, &config);
 
-        let soundfont_folders = ctx.config.synth_config.soundfont_folders().clone();
-        let soundfonts = crate::output_manager::discover_soundfonts(&soundfont_folders);
-        let current_soundfont_index = ctx.config.synth_config.soundfont_index().unwrap_or(0);
+        let banks = crate::sound::bank::list_banks(
+            crate::utils::resources::default_sf2().as_deref(),
+            &crate::sound::bank::imported_dir(),
+            ctx.config.synth_config.soundfont_folders(),
+        );
+        // Preset headers are read on workers; Previous/Next wait for them.
+        let mut preset_cache = crate::sound::catalog::PresetCache::new();
+        for b in &banks {
+            preset_cache.request(&b.path);
+        }
+        let selected = ctx
+            .config
+            .bank_selection()
+            .map(|s| (s.path.clone(), (s.bank, s.program)));
         let audio_gain = ctx.config.synth_config.audio_gain();
 
         Self {
             song,
             piano_keyboard,
             mouse_was_pressed: false,
-            soundfonts,
-            current_soundfont_index,
+            banks,
+            preset_cache,
+            selected,
             audio_gain,
-            header: {
-                let mut h = Header::new();
-                h.set_active_nav(NavItem::FreePlay);
-                h.show_back_button = true;
-                h
-            },
+            header: Header::for_page(NavItem::FreePlay),
             pending_nav_event: None,
+            active_secs: 0.0,
             sidebar_prev_hover: false,
             sidebar_next_hover: false,
             sidebar_dec_hover: false,
@@ -2447,78 +1102,67 @@ impl PlyFreeplayScene {
     }
 
     fn current_soundfont_name(&self) -> String {
-        if let Some(entry) = self.soundfonts.get(self.current_soundfont_index) {
-            let file_name = entry
-                .path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("Unknown");
-            let count = self.soundfonts.len();
-            if count > 0 {
-                format!(
-                    "{} ({} of {})",
-                    file_name,
-                    self.current_soundfont_index + 1,
-                    count
-                )
-            } else {
-                file_name.to_string()
-            }
-        } else {
-            "No SoundFont".to_string()
-        }
-    }
-
-    fn previous_soundfont(&mut self, ctx: &mut MacroquadContext) {
-        if self.soundfonts.is_empty() {
-            return;
-        }
-        let count = self.soundfonts.len();
-        let new_index = if self.current_soundfont_index == 0 {
-            count - 1
-        } else {
-            self.current_soundfont_index - 1
+        let Some((path, (bank, program))) = &self.selected else {
+            return "Bundled piano".to_string();
         };
-        self.switch_to_soundfont_index(new_index, ctx);
+        let file = path
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Unknown".to_string());
+        let preset = match self.preset_cache.get(path) {
+            Some(Ok(all)) => all
+                .iter()
+                .find(|p| p.bank == *bank && p.program == *program)
+                .map(|p| p.name.clone()),
+            _ => None,
+        };
+        let list = crate::sound::catalog::freeplay_list(&self.banks, &self.preset_cache);
+        let pos = list.iter().position(|(p, _)| p == path);
+        match (preset, pos) {
+            (Some(p), Some(i)) => format!("{file}: {p} ({} of {})", i + 1, list.len()),
+            (Some(p), None) => format!("{file}: {p}"),
+            _ => file,
+        }
     }
 
-    fn next_soundfont(&mut self, ctx: &mut MacroquadContext) {
-        if self.soundfonts.is_empty() {
+    fn step_soundfont(&mut self, delta: i32, ctx: &mut Context) {
+        let list = crate::sound::catalog::freeplay_list(&self.banks, &self.preset_cache);
+        let current = self.selected.as_ref().map(|(p, _)| p.as_path());
+        let Some((path, (bank, program))) = crate::sound::catalog::walk_banks(&list, current, delta)
+        else {
+            return;
+        };
+        if !ctx.output_manager.is_synth_output() {
+            log::warn!("Sound bank switching only available with synth output");
             return;
         }
-        let count = self.soundfonts.len();
-        let new_index = (self.current_soundfont_index + 1) % count;
-        self.switch_to_soundfont_index(new_index, ctx);
+        ctx.config
+            .set_bank_selection(neothesia_core::config::BankSelectionV1 {
+                path: path.clone(),
+                bank,
+                program,
+            });
+        let _ = ctx.config.save();
+        ctx.output_manager.sync_from_config(&ctx.config);
+        self.selected = Some((path, (bank, program)));
     }
 
-    fn switch_to_soundfont_index(&mut self, index: usize, ctx: &mut MacroquadContext) {
-        if let Some(entry) = self.soundfonts.get(index) {
-            self.current_soundfont_index = index;
-
-            if !ctx.output_manager.is_synth_output() {
-                log::warn!("SoundFont switching only available with synth output");
-                return;
-            }
-
-            if let Err(e) = ctx.output_manager.switch_soundfont(&entry.path) {
-                log::error!("Failed to switch SoundFont: {}", e);
-            }
-            ctx.config
-                .synth_config
-                .set_soundfont_path(Some(entry.path.clone()));
-            ctx.config.synth_config.set_soundfont_index(Some(index));
-            let _ = ctx.config.save();
-        }
+    fn previous_soundfont(&mut self, ctx: &mut Context) {
+        self.step_soundfont(-1, ctx);
     }
 
-    fn decrease_audio_gain(&mut self, ctx: &mut MacroquadContext) {
+    fn next_soundfont(&mut self, ctx: &mut Context) {
+        self.step_soundfont(1, ctx);
+    }
+
+    fn decrease_audio_gain(&mut self, ctx: &mut Context) {
         self.audio_gain = (self.audio_gain - 0.1).max(0.0);
         ctx.config.synth_config.set_audio_gain(self.audio_gain);
         ctx.output_manager.connection().set_gain(self.audio_gain);
         let _ = ctx.config.save();
     }
 
-    fn increase_audio_gain(&mut self, ctx: &mut MacroquadContext) {
+    fn increase_audio_gain(&mut self, ctx: &mut Context) {
         self.audio_gain = self.audio_gain + 0.1;
         ctx.config.synth_config.set_audio_gain(self.audio_gain);
         ctx.output_manager.connection().set_gain(self.audio_gain);
@@ -2701,9 +1345,11 @@ impl PlyFreeplayScene {
         self.sidebar_btn_y = cy;
     }
 }
-impl PlyScene for PlyFreeplayScene {
-    fn update(&mut self, ctx: &mut MacroquadContext, delta: Duration) -> Option<NeothesiaEvent> {
+impl PlyFreeplayScene {
+    fn update_inner(&mut self, ctx: &mut Context, delta: Duration) -> Option<NeothesiaEvent> {
         use midi_file::midly::MidiMessage;
+
+        self.preset_cache.poll();
 
         if let Some(event) = self.pending_nav_event.take() {
             return Some(event);
@@ -2715,15 +1361,7 @@ impl PlyScene for PlyFreeplayScene {
         let mouse_just_pressed = is_mouse_button_pressed(MouseButton::Left);
 
         if is_key_pressed(KeyCode::Escape) {
-            if let Some(ref song) = self.song {
-                let entry = song_entry_from_song(song);
-                return Some(NeothesiaEvent::ShowSongSelected {
-                    song: song.clone(),
-                    entry,
-                });
-            } else {
-                return Some(NeothesiaEvent::ShowSongLibrary(None));
-            }
+            return Some(NeothesiaEvent::Back);
         }
 
         if mouse_just_pressed {
@@ -2757,8 +1395,7 @@ impl PlyScene for PlyFreeplayScene {
                             vel: midi_file::midly::num::u7::new(100),
                         };
                         ctx.output_manager
-                            .connection()
-                            .midi_event(0u8.into(), message);
+                            .play_player_note(ctx.config.touch(), 0, message);
                     }
                 }
             } else if !mouse_down && self.mouse_was_pressed {
@@ -2773,8 +1410,7 @@ impl PlyScene for PlyFreeplayScene {
                             vel: midi_file::midly::num::u7::new(0),
                         };
                         ctx.output_manager
-                            .connection()
-                            .midi_event(0u8.into(), message);
+                            .play_player_note(ctx.config.touch(), 0, message);
                     }
                 }
             } else if mouse_down && self.mouse_was_pressed {
@@ -2788,8 +1424,7 @@ impl PlyScene for PlyFreeplayScene {
                             vel: midi_file::midly::num::u7::new(100),
                         };
                         ctx.output_manager
-                            .connection()
-                            .midi_event(0u8.into(), message);
+                            .play_player_note(ctx.config.touch(), 0, message);
                     }
                 }
             }
@@ -2802,7 +1437,9 @@ impl PlyScene for PlyFreeplayScene {
         None
     }
 
-    fn handle_midi_event(&mut self, _channel: u8, message: &midi_file::midly::MidiMessage) {
+    /// Shows the player's keys on the on-screen keyboard. Called by the `PlyScene`
+    /// impl below; it must stay wired there or Free Play ignores the keyboard.
+    fn on_midi(&mut self, message: &midi_file::midly::MidiMessage) {
         use midi_file::midly::MidiMessage;
         log::debug!("[SCENE-MIDI] FreeplayScene got: {:?}", message);
         match message {
@@ -2824,8 +1461,33 @@ impl PlyScene for PlyFreeplayScene {
             _ => {}
         }
     }
+}
 
-    fn render(&mut self, _ctx: &mut MacroquadContext) {
+impl PlyScene for PlyFreeplayScene {
+    fn route(&self) -> Option<crate::nav::Route> {
+        Some(crate::nav::Route::FreePlay(self.song.clone().map(Box::new)))
+    }
+
+    fn handle_midi_event(&mut self, _channel: u8, message: &midi_file::midly::MidiMessage) {
+        self.on_midi(message);
+    }
+
+    fn update(&mut self, ctx: &mut Context, delta: Duration) -> Option<NeothesiaEvent> {
+        self.active_secs += delta.as_secs_f32().min(0.5);
+        let event = self.update_inner(ctx, delta);
+        if matches!(&event, Some(e) if !matches!(e, NeothesiaEvent::MidiInput { .. }))
+            && self.active_secs >= 1.0
+        {
+            let secs = std::mem::take(&mut self.active_secs);
+            ctx.progress_event(crate::progress::events::ProgressEvent::Used {
+                feature: crate::progress::events::Feature::Freeplay,
+                secs,
+            });
+        }
+        event
+    }
+
+    fn render(&mut self, _ctx: &mut Context) {
         clear_background(Color::new(0.055, 0.055, 0.075, 1.0));
         let screen_w = vw();
         let screen_h = vh();
@@ -2843,30 +1505,8 @@ impl PlyScene for PlyFreeplayScene {
             .set_position_and_size(kb_x, kb_y, kb_w, kb_h);
         self.piano_keyboard.render();
         self.render_freeplay_sidebar(mx, my, mouse_pressed);
-        let header_nav = self.header.render(mx, my, mouse_pressed);
-        if let Some(nav) = header_nav {
-            match nav {
-                NavItem::Back => {
-                    if let Some(ref song) = self.song {
-                        let entry = song_entry_from_song(song);
-                        self.pending_nav_event = Some(NeothesiaEvent::ShowSongSelected {
-                            song: song.clone(),
-                            entry,
-                        });
-                    } else {
-                        self.pending_nav_event = Some(NeothesiaEvent::ShowSongLibrary(None));
-                    }
-                }
-                NavItem::Library => {
-                    self.pending_nav_event =
-                        Some(NeothesiaEvent::ShowSongLibrary(self.song.clone()));
-                }
-                NavItem::FreePlay => {}
-                NavItem::Settings => {
-                    self.pending_nav_event = Some(NeothesiaEvent::ShowSettings);
-                }
-                NavItem::Practice => {}
-            }
+        if let Some(event) = self.header.render_nav(mx, my, mouse_pressed, self.song.clone()) {
+            self.pending_nav_event = Some(event);
         }
     }
 }
@@ -2887,11 +1527,119 @@ fn format_score_display(score: u64) -> String {
 pub struct PlyScoreScene {
     song: Song,
     score_data: crate::scoring_data::ScoreData,
+    /// Coach advice, computed once on the first frame; `None` hides the panel.
+    panel: Option<crate::scene::coach_panel::CoachPanel>,
+    panel_loaded: bool,
+    pending: Option<NeothesiaEvent>,
+    /// XP earned by the run (label, xp) and the progression notes worth a line (challenges,
+    /// level-ups, achievements).
+    xp_lines: Vec<(String, u32)>,
+    progress_notes: Vec<String>,
+    /// Level, XP into the level, level cost.
+    level_bar: Option<(u32, u32, u32)>,
+    header: Header,
+    /// Comparison with the best earlier score of this song.
+    vs_best: crate::scoring::run_summary::VsBest,
 }
 
 impl PlyScoreScene {
     pub fn new(song: Song, score_data: crate::scoring_data::ScoreData) -> Self {
-        Self { song, score_data }
+        Self {
+            song,
+            score_data,
+            panel: None,
+            panel_loaded: false,
+            pending: None,
+            xp_lines: Vec::new(),
+            progress_notes: Vec::new(),
+            level_bar: None,
+            header: Header::with_back(NavItem::Library),
+            vs_best: crate::scoring::run_summary::VsBest::FirstRun,
+        }
+    }
+
+    /// The best earlier score of this song (`None`: first run).
+    pub fn set_previous_best(&mut self, best: Option<u64>) {
+        self.vs_best = crate::scoring::run_summary::VsBest::new(self.score_data.score, best);
+    }
+
+    /// Top of the score content, below the shared header.
+    const TOP: f32 = 124.0;
+
+    /// Show what progression awarded for the run that just ended.
+    pub fn set_progress(
+        &mut self,
+        rewards: Vec<crate::progress::engine::Reward>,
+        snapshot: Option<crate::progress::engine::ProfileSnapshot>,
+    ) {
+        use crate::progress::engine::Reward;
+        for r in &rewards {
+            match r {
+                Reward::Xp(line) => match self.xp_lines.iter_mut().find(|(l, _)| *l == line.label) {
+                    Some((_, xp)) => *xp += line.xp,
+                    None => self.xp_lines.push((line.label.clone(), line.xp)),
+                },
+                other => {
+                    if let Some(text) = crate::progress::toasts::toast_text(other) {
+                        self.progress_notes.push(text);
+                    }
+                }
+            }
+        }
+        self.level_bar = snapshot.map(|s| (s.level, s.xp_into_level, s.level_cost));
+    }
+
+    /// Build the coach panel from the recorded runs (once).
+    fn load_coach_panel(&mut self, ctx: &mut Context) {
+        self.panel_loaded = true;
+        let Some(path) = self.song.path.clone() else {
+            return;
+        };
+        let bars = crate::coach::bars::BarMap::from_file(&self.song.file);
+        let key = path.to_string_lossy().into_owned();
+        let courses = crate::scene::courses::load_all_courses();
+        let advice = crate::coach::advice::song_advice(&ctx.song_library_db, &key, &bars, &courses);
+        self.report_analysis(ctx, &key, &bars, &advice);
+        self.panel = crate::scene::coach_panel::CoachPanel::new(&advice, &courses);
+    }
+
+    /// Tell progression what the analysis found: the weak techniques (for "no longer weak"),
+    /// the flagged passages, and any flagged passage that has since improved.
+    fn report_analysis(
+        &self,
+        ctx: &mut Context,
+        key: &str,
+        bars: &crate::coach::bars::BarMap,
+        advice: &crate::coach::advice::Advice,
+    ) {
+        let now = crate::progress::clock_now().0;
+        let Some(engine) = ctx.progress.as_mut() else {
+            return;
+        };
+        let tags: Vec<String> = advice.techniques.iter().map(|t| t.tag.tag.to_string()).collect();
+        let rewards = engine.record_weak_tags(&tags, self.score_data.total_notes as u32, now);
+        for s in &advice.sections {
+            engine.flag_section(key, (s.first_bar, s.last_bar), s.error_rate);
+        }
+        let flagged = engine.flagged_sections(key);
+        let mut improved = Vec::new();
+        if !flagged.is_empty() {
+            let runs = ctx.song_library_db.recent_runs(key, 20).unwrap_or_default();
+            for (section, first_rate) in flagged {
+                let trend = crate::coach::analysis::section_trend(&runs, bars, section);
+                if crate::progress::events::section_improved(first_rate, &trend) {
+                    engine.clear_flag(key, section);
+                    improved.push(section);
+                }
+            }
+        }
+        ctx.take_rewards(rewards);
+        for section in improved {
+            ctx.progress_event(crate::progress::events::ProgressEvent::SectionImproved {
+                song_key: key.to_string(),
+                section,
+            });
+        }
     }
 
     pub fn from_live_score(song: Song, live_score: &crate::scoring::LiveScoreTracker) -> Self {
@@ -2899,6 +1647,14 @@ impl PlyScoreScene {
 
         Self {
             song,
+            panel: None,
+            panel_loaded: false,
+            pending: None,
+            xp_lines: Vec::new(),
+            progress_notes: Vec::new(),
+            level_bar: None,
+            header: Header::with_back(NavItem::Library),
+            vs_best: crate::scoring::run_summary::VsBest::FirstRun,
             score_data: crate::scoring_data::ScoreData {
                 total_notes: result.total_notes as usize,
                 correct_notes: (result.total_notes - result.miss_count) as usize,
@@ -2914,6 +1670,7 @@ impl PlyScoreScene {
                 perfect_count: result.perfect_count,
                 good_count: result.good_count,
                 okay_count: result.okay_count,
+                summary: Default::default(),
             },
         }
     }
@@ -2947,7 +1704,7 @@ impl PlyScoreScene {
 
     /// Draw a glassmorphism-style card with rounded corners
     fn draw_glass_card(x: f32, y: f32, w: f32, h: f32, color: &Color) {
-        use macroquad::prelude::*;
+        use crate::gfx::prelude::*;
 
         let border_radius = 12.0;
 
@@ -2993,18 +1750,28 @@ impl PlyScoreScene {
 }
 
 impl PlyScene for PlyScoreScene {
-    fn update(&mut self, _ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
-        use macroquad::prelude::*;
+    fn update(&mut self, ctx: &mut Context, _delta: Duration) -> Option<NeothesiaEvent> {
+        use crate::gfx::prelude::*;
+
+        if !self.panel_loaded {
+            self.load_coach_panel(ctx);
+        }
+        if let Some(event) = self.pending.take() {
+            return Some(event);
+        }
 
         // Keyboard shortcuts
-        if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Enter) {
-            return Some(NeothesiaEvent::MainMenu(None));
+        if is_key_pressed(KeyCode::Escape) {
+            return Some(NeothesiaEvent::Back);
+        }
+        if is_key_pressed(KeyCode::Enter) {
+            return Some(NeothesiaEvent::ShowSongLibrary(None));
         }
 
         if is_key_pressed(KeyCode::R) {
             return Some(NeothesiaEvent::StartSession {
                 song: self.song.clone(),
-                config: crate::common::SessionConfig::default(),
+                config: ctx.session.clone(),
             });
         }
 
@@ -3019,7 +1786,7 @@ impl PlyScene for PlyScoreScene {
             let right_col_w = content_w * 0.25;
             let right_x = content_x + content_w * 0.35 + 16.0 + content_w * 0.40 + 16.0;
 
-            let main_y = 60.0 + 140.0; // header_y + 140.0
+            let main_y = Self::TOP + 140.0; // header_y + 140.0
             let timeline_h = 200.0;
             let btn_y = main_y + timeline_h + 16.0;
             let btn_h = 48.0;
@@ -3029,14 +1796,14 @@ impl PlyScene for PlyScoreScene {
             if Self::is_mouse_in_rect(right_x, btn_y, right_col_w, btn_h) {
                 return Some(NeothesiaEvent::StartSession {
                     song: self.song.clone(),
-                    config: crate::common::SessionConfig::default(),
+                    config: ctx.session.clone(),
                 });
             }
 
             // NEXT SONG button
             let next_y = btn_y + btn_h + btn_gap;
             if Self::is_mouse_in_rect(right_x, next_y, right_col_w, btn_h) {
-                return Some(NeothesiaEvent::MainMenu(None));
+                return Some(NeothesiaEvent::ShowSongLibrary(None));
             }
 
             // VIEW REPLAY button (same as PLAY AGAIN)
@@ -3044,7 +1811,7 @@ impl PlyScene for PlyScoreScene {
             if Self::is_mouse_in_rect(right_x, replay_y, right_col_w, 40.0) {
                 return Some(NeothesiaEvent::StartSession {
                     song: self.song.clone(),
-                    config: crate::common::SessionConfig::default(),
+                    config: ctx.session.clone(),
                 });
             }
         }
@@ -3052,8 +1819,8 @@ impl PlyScene for PlyScoreScene {
         None
     }
 
-    fn render(&mut self, _ctx: &mut MacroquadContext) {
-        use macroquad::prelude::*;
+    fn render(&mut self, _ctx: &mut Context) {
+        use crate::gfx::prelude::*;
 
         // Sonic Obsidian Design System Colors
         let bg_color = Color::from_rgba(14, 14, 19, 255); // #0e0e13
@@ -3083,7 +1850,7 @@ impl PlyScene for PlyScoreScene {
         let content_x = (screen_w - content_w) / 2.0;
 
         // Header section
-        let header_y = 60.0;
+        let header_y = Self::TOP;
 
         // "PERFORMANCE COMPLETE" label (Space Grotesk - headline)
         self.draw_body(
@@ -3094,21 +1861,12 @@ impl PlyScene for PlyScoreScene {
             primary,
         );
 
-        // Song title (Space Grotesk - headline)
-        let title = &self.song.file.name;
-        let title_size = 48.0;
-        self.draw_headline(
-            title,
-            content_x + content_w / 2.0 - (title.len() as f32 * 12.0),
-            header_y + 50.0,
-            title_size,
-            on_surface,
-        );
-
-        // Artist placeholder (Space Grotesk - headline)
-        self.draw_body(
-            "Frédéric Chopin",
-            content_x + content_w / 2.0 - 70.0,
+        // Song title and the session it was played with
+        let title = crate::scoring::run_summary::song_title(&self.song.file.name);
+        crate::scene::ply_fonts::draw_headline_centered(title, content_x + content_w / 2.0, header_y + 50.0, 48.0, on_surface);
+        crate::scene::ply_fonts::draw_body_centered(
+            &self.score_data.summary.settings,
+            content_x + content_w / 2.0,
             header_y + 90.0,
             18.0,
             on_surface_var,
@@ -3127,9 +1885,9 @@ impl PlyScene for PlyScoreScene {
 
         // Grade display (A+) - Space Grotesk headline
         let grade_color = self.grade_color();
-        self.draw_headline(
-            "A+",
-            left_x + left_col_w / 2.0 - 35.0,
+        crate::scene::ply_fonts::draw_headline_centered(
+            self.grade(),
+            left_x + left_col_w / 2.0,
             main_y + 60.0,
             64.0,
             grade_color,
@@ -3154,31 +1912,33 @@ impl PlyScene for PlyScoreScene {
         );
 
         // NEW PERSONAL BEST badge
-        let badge_w = 160.0;
-        let badge_x = left_x + left_col_w / 2.0 - badge_w / 2.0;
-        let badge_y = main_y + 155.0;
-        draw_rectangle(
-            badge_x,
-            badge_y,
-            badge_w,
-            24.0,
-            Color::from_rgba(219, 144, 255, 40),
-        );
-        draw_rectangle_lines(
-            badge_x,
-            badge_y,
-            badge_w,
-            24.0,
-            1.0,
-            Color::from_rgba(219, 144, 255, 80),
-        );
-        self.draw_body(
-            "NEW PERSONAL BEST!",
-            badge_x + 12.0,
-            badge_y + 16.0,
-            10.0,
-            primary,
-        );
+        if self.vs_best.is_new_best(self.score_data.score) {
+            let badge_w = 160.0;
+            let badge_x = left_x + left_col_w / 2.0 - badge_w / 2.0;
+            let badge_y = main_y + 155.0;
+            draw_rectangle(
+                badge_x,
+                badge_y,
+                badge_w,
+                24.0,
+                Color::from_rgba(219, 144, 255, 40),
+            );
+            draw_rectangle_lines(
+                badge_x,
+                badge_y,
+                badge_w,
+                24.0,
+                1.0,
+                Color::from_rgba(219, 144, 255, 80),
+            );
+            self.draw_body(
+                "NEW PERSONAL BEST!",
+                badge_x + 12.0,
+                badge_y + 16.0,
+                10.0,
+                primary,
+            );
+        }
 
         // VS Personal Best Card
         let vs_card_y = main_y + card_h + card_gap;
@@ -3192,13 +1952,42 @@ impl PlyScene for PlyScoreScene {
             10.0,
             on_surface_var,
         );
-        self.draw_headline(
-            "+15,000 pts",
-            left_x + 20.0,
-            vs_card_y + 55.0,
-            20.0,
-            secondary,
-        );
+        let vs_color = match self.vs_best {
+            crate::scoring::run_summary::VsBest::Delta(d) if d < 0 => error,
+            _ => secondary,
+        };
+        self.draw_headline(&self.vs_best.text(), left_x + 20.0, vs_card_y + 55.0, 20.0, vs_color);
+
+        // XP earned this run
+        if !self.xp_lines.is_empty() || !self.progress_notes.is_empty() {
+            let xp_y = vs_card_y + vs_card_h + card_gap;
+            let xp_h = (screen_h - xp_y - 20.0).max(60.0);
+            Self::draw_glass_card(left_x, xp_y, left_col_w, xp_h, &surface_high);
+            let total: u32 = self.xp_lines.iter().map(|(_, xp)| xp).sum();
+            self.draw_body("XP EARNED", left_x + 20.0, xp_y + 22.0, 10.0, on_surface_var);
+            self.draw_headline(&format!("+{total} XP"), left_x + left_col_w - 130.0, xp_y + 26.0, 20.0, primary);
+            let mut ly = xp_y + 46.0;
+            for (label, xp) in self.xp_lines.iter().take(4) {
+                self.draw_body(&format!("{label}  +{xp}"), left_x + 20.0, ly, 12.0, on_surface);
+                ly += 16.0;
+            }
+            for note in self.progress_notes.iter().take(3) {
+                self.draw_body(note, left_x + 20.0, ly, 12.0, secondary);
+                ly += 16.0;
+            }
+            if let Some((level, into, cost)) = self.level_bar {
+                let bar_y = (xp_y + xp_h - 22.0).max(ly);
+                draw_rectangle(left_x + 20.0, bar_y, left_col_w - 40.0, 6.0, Color::from_rgba(37, 37, 44, 255));
+                draw_rectangle(
+                    left_x + 20.0,
+                    bar_y,
+                    (left_col_w - 40.0) * (into as f32 / cost.max(1) as f32).clamp(0.0, 1.0),
+                    6.0,
+                    primary,
+                );
+                self.draw_body(&format!("Level {level}"), left_x + 20.0, bar_y - 6.0, 10.0, on_surface_var);
+            }
+        }
 
         // === CENTER COLUMN: Accuracy Breakdown + Stats ===
         let center_col_w = content_w * 0.40;
@@ -3369,26 +2158,13 @@ impl PlyScene for PlyScoreScene {
             stats_h,
             &surface_high,
         );
-        self.draw_body(
-            "MAX COMBO",
-            center_x + stats_half_w + card_gap + stats_half_w / 2.0 - 40.0,
-            stats_y + 25.0,
-            10.0,
-            on_surface_var,
-        );
-        let combo_text = if self.score_data.max_streak >= 100 {
-            "UNSTOPPABLE"
-        } else if self.score_data.max_streak >= 50 {
-            "ON FIRE"
-        } else {
-            "COMBO"
-        };
-        self.draw_headline(
-            combo_text,
-            center_x + stats_half_w + card_gap + stats_half_w / 2.0
-                - (combo_text.len() as f32 * 4.0),
+        let acc_cx = center_x + stats_half_w + card_gap + stats_half_w / 2.0;
+        crate::scene::ply_fonts::draw_body_centered("ACCURACY", acc_cx, stats_y + 25.0, 10.0, on_surface_var);
+        crate::scene::ply_fonts::draw_headline_centered(
+            &format!("{:.0} %", self.score_data.accuracy),
+            acc_cx,
             stats_y + 60.0,
-            16.0,
+            24.0,
             tertiary,
         );
 
@@ -3411,17 +2187,19 @@ impl PlyScene for PlyScoreScene {
         // Draw bar chart for timeline
         let chart_start_y = main_y + 50.0;
         let chart_h = 120.0;
-        let bar_count = 12;
+        let timeline = &self.score_data.summary.timeline;
+        let bar_count = timeline.len().max(1);
         let chart_bar_w = (right_col_w - 40.0) / bar_count as f32 - 2.0;
 
-        for i in 0..bar_count {
+        // Hit fraction per slice of the song; weak slices in red, slices without notes faint.
+        for (i, slice) in timeline.iter().enumerate() {
             let bar_x = right_x + 20.0 + i as f32 * (chart_bar_w + 2.0);
-            let bar_ratio = 0.5 + (i as f32 * 0.05).min(0.5);
-            let h = chart_h * bar_ratio;
-            let bar_color = if i == 5 {
-                error
-            } else {
-                Color::from_rgba(219, 144, 255, 100)
+            let (h, bar_color) = match slice {
+                Some(acc) => (
+                    (chart_h * acc).max(2.0),
+                    if *acc < 0.6 { error } else { Color::from_rgba(219, 144, 255, 160) },
+                ),
+                None => (2.0, Color::from_rgba(172, 170, 177, 60)),
             };
             draw_rectangle(
                 bar_x,
@@ -3440,7 +2218,7 @@ impl PlyScene for PlyScoreScene {
             on_surface_var,
         );
         self.draw_body(
-            "04:32",
+            &crate::scoring::run_summary::mmss(self.score_data.summary.song_secs),
             right_x + right_col_w - 50.0,
             chart_start_y + chart_h + 15.0,
             8.0,
@@ -3508,6 +2286,24 @@ impl PlyScene for PlyScoreScene {
         // === FOOTER STATS ===
         let footer_y = screen_h - 60.0;
         let footer_w = content_w;
+
+        // Coach panel (only when there is advice)
+        if let Some(panel) = &self.panel {
+            let py = (footer_y - panel.height() - 12.0).max(stats_y + stats_h + card_gap);
+            let (mx, my) = vmouse();
+            let input = (mx, my, is_mouse_button_pressed(MouseButton::Left));
+            match panel.render(content_x, py, content_w, input) {
+                Some(crate::scene::coach_panel::CoachAction::Drill(section)) => {
+                    if let Some(path) = self.song.path.clone() {
+                        self.pending = Some(NeothesiaEvent::StartDrill { song_path: path, section });
+                    }
+                }
+                Some(crate::scene::coach_panel::CoachAction::Lesson(course_id, lesson_id)) => {
+                    self.pending = Some(NeothesiaEvent::StartLesson { course_id, lesson_id });
+                }
+                None => {}
+            }
+        }
         let stat_w = footer_w / 4.0;
 
         // Time Played
@@ -3518,7 +2314,13 @@ impl PlyScene for PlyScoreScene {
             8.0,
             on_surface_var,
         );
-        self.draw_headline("04:32", content_x + 10.0, footer_y + 20.0, 16.0, on_surface);
+        self.draw_headline(
+            &crate::scoring::run_summary::mmss(self.score_data.summary.played_secs),
+            content_x + 10.0,
+            footer_y + 20.0,
+            16.0,
+            on_surface,
+        );
 
         // Average Offset
         self.draw_body(
@@ -3529,7 +2331,7 @@ impl PlyScene for PlyScoreScene {
             on_surface_var,
         );
         self.draw_headline(
-            "+12ms",
+            &crate::scoring::run_summary::offset_text(self.score_data.summary.avg_offset_ms),
             content_x + stat_w + 10.0,
             footer_y + 20.0,
             16.0,
@@ -3538,14 +2340,14 @@ impl PlyScene for PlyScoreScene {
 
         // Difficulty
         self.draw_body(
-            "DIFFICULTY",
+            "STARS",
             content_x + stat_w * 2.0 + 10.0,
             footer_y,
             8.0,
             on_surface_var,
         );
         self.draw_headline(
-            "MAESTRO",
+            &crate::scene::courses::ui::stars_text(self.score_data.stars.min(3) as u8),
             content_x + stat_w * 2.0 + 10.0,
             footer_y + 20.0,
             16.0,
@@ -3573,163 +2375,18 @@ impl PlyScene for PlyScoreScene {
 
         // Keyboard hints
         self.draw_body(
-            "ENTER: Main Menu | R: Replay | ESC: Main Menu",
+            "ENTER: Library | R: Replay | ESC: Back",
             screen_w / 2.0 - 150.0,
             screen_h - 15.0,
             10.0,
             on_surface_var,
         );
-    }
-}
 
-pub struct PlyNewSongLibraryScene {
-    song: Option<Song>,
-    page: crate::settings::pages::song_library::SongLibraryPage,
-    pending_event: Option<NeothesiaEvent>,
-}
-
-impl PlyNewSongLibraryScene {
-    pub fn new(song: Option<Song>) -> Self {
-        Self {
-            song,
-            page: crate::settings::pages::song_library::SongLibraryPage::new(),
-            pending_event: None,
-        }
-    }
-
-    pub fn load_songs(&mut self, ctx: &mut MacroquadContext) {
-        use crate::song_library::{FilterState, SortPreference};
-        if let Ok(entries) = ctx
-            .song_library_db
-            .list_songs(&SortPreference::default(), &FilterState::default())
-        {
-            self.page.load_songs(entries);
-            log::info!("🎯 PLY NEW SONG LIBRARY: Loaded songs");
-        }
-    }
-}
-
-impl PlyScene for PlyNewSongLibraryScene {
-    fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
-        use macroquad::prelude::*;
-
-        if self.page.songs.is_empty() {
-            self.load_songs(ctx);
-        }
-
-        if is_key_pressed(KeyCode::Escape) {
-            return Some(NeothesiaEvent::MainMenu(self.song.take()));
-        }
-
-        self.pending_event.take()
-    }
-
-    fn render(&mut self, _ctx: &mut MacroquadContext) {
         let (mx, my) = vmouse();
-        let mouse_pressed = is_mouse_button_pressed(MouseButton::Left);
-        let mouse_down = is_mouse_button_down(MouseButton::Left);
-
-        use crate::settings::pages::song_library::SongLibraryInteraction;
-
-        match self.page.render(mx, my, mouse_pressed, mouse_down) {
-            SongLibraryInteraction::SelectSong(entry) => {
-                match midi_file::MidiFile::new(&entry.file_path) {
-                    Ok(midi_file) => {
-                        let mut song = Song::new(midi_file);
-                        song.song_id = Some(entry.id);
-                        self.pending_event = Some(NeothesiaEvent::ShowSongSelected { song, entry });
-                    }
-                    Err(e) => {
-                        log::error!("Failed to load song from {:?}: {}", entry.file_path, e);
-                    }
-                }
-            }
-            SongLibraryInteraction::NavigateToFreePlay => {
-                self.pending_event = Some(NeothesiaEvent::FreePlay(self.song.take()));
-            }
-            SongLibraryInteraction::NavigateToPractice => {
-                self.pending_event = Some(NeothesiaEvent::FreePlay(self.song.take()));
-            }
-            SongLibraryInteraction::NavigateToSettings => {
-                self.pending_event = Some(NeothesiaEvent::ShowSettings);
-            }
-            SongLibraryInteraction::None => {}
-        }
-    }
-}
-
-/// PLY Song Selected Scene
-pub struct PlySongSelectedScene {
-    song: Option<Song>,
-    page: Option<crate::settings::pages::song_selected::SongSelectedPage>,
-    pending_event: Option<NeothesiaEvent>,
-}
-
-impl PlySongSelectedScene {
-    pub fn new(song: Song) -> Self {
-        let entry = crate::song_library::SongEntry {
-            id: song.song_id.unwrap_or(0),
-            file_path: std::path::PathBuf::from(&song.file.name),
-            name: song.file.name.clone(),
-            difficulty: 5,
-            duration_secs: 300,
-            track_count: song.file.tracks.len(),
-            play_count: 0,
-            last_score: None,
-            best_score: None,
-            last_played_at: None,
-            created_at: chrono::Utc::now(),
-            genre: Some("Classical".to_string()),
-            labels: Vec::new(),
-        };
-
-        Self {
-            song: Some(song),
-            page: Some(crate::settings::pages::song_selected::SongSelectedPage::new(entry)),
-            pending_event: None,
-        }
-    }
-}
-
-impl PlyScene for PlySongSelectedScene {
-    fn update(&mut self, _ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
-        use macroquad::prelude::*;
-
-        if is_key_pressed(KeyCode::Escape) {
-            return Some(NeothesiaEvent::ShowSongLibrary(self.song.take()));
-        }
-
-        self.pending_event.take()
-    }
-
-    fn render(&mut self, _ctx: &mut MacroquadContext) {
-        if let Some(page) = &mut self.page {
-            let (mx, my) = vmouse();
-            let mouse_pressed = is_mouse_button_pressed(MouseButton::Left);
-            let mouse_down = is_mouse_button_down(MouseButton::Left);
-
-            use crate::settings::pages::song_selected::SongSelectedInteraction;
-
-            match page.render(mx, my, mouse_pressed, mouse_down) {
-                SongSelectedInteraction::NavigateBack => {
-                    self.pending_event = Some(NeothesiaEvent::ShowSongLibrary(self.song.take()));
-                }
-                SongSelectedInteraction::NavigateToFreePlay => {
-                    self.pending_event = Some(NeothesiaEvent::FreePlay(self.song.take()));
-                }
-                SongSelectedInteraction::NavigateToSettings => {
-                    self.pending_event = Some(NeothesiaEvent::ShowSettings);
-                }
-                SongSelectedInteraction::ModeSelected(mode) => {
-                    log::info!("Mode selected: {:?}", mode);
-                }
-                SongSelectedInteraction::StartSession { config } => {
-                    if let Some(song) = self.song.take() {
-                        self.pending_event = Some(NeothesiaEvent::StartSession { song, config });
-                    }
-                }
-                SongSelectedInteraction::None => {}
-            }
+        if let Some(event) =
+            self.header.render_nav(mx, my, is_mouse_button_pressed(MouseButton::Left), None)
+        {
+            self.pending = Some(event);
         }
     }
 }

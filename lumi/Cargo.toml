@@ -1,0 +1,12 @@
+[package]
+name = "lumi"
+version = "0.1.0"
+edition.workspace = true
+description = "ROLI LUMI Keys per-key LED control via the BLOCKS SysEx host protocol"
+
+[features]
+# Exposes the simulated device (used by the neothesia --lumi-probe test).
+sim = []
+
+[dependencies]
+log.workspace = true

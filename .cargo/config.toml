@@ -16,11 +16,6 @@ rustflags = [
     "-C", "link-arg=-ld64",  # Use Apple's linker
 ]
 
-[target.x86_64-pc-windows-msvc]
-rustflags = [
-    "-C", "link-arg=/SUBSYSTEM:WINDOWS",
-]
-
 # Release profile optimizations
 [profile.release]
 # Optimize for performance

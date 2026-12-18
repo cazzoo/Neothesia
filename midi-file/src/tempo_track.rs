@@ -93,6 +93,14 @@ impl TempoTrack {
         res + pulse_to_duration(delta_pulses, tempo, self.pulses_per_quarter_note)
     }
 
+    pub fn events(&self) -> &[TempoEvent] {
+        &self.events
+    }
+
+    pub fn pulses_per_quarter_note(&self) -> u16 {
+        self.pulses_per_quarter_note
+    }
+
     pub fn len(&self) -> usize {
         self.events.len()
     }

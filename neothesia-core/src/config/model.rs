@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +24,12 @@ pub struct Model {
     pub song_library: SongLibraryConfig,
     #[serde(default)]
     pub piano_theme: PianoThemeConfig,
+    #[serde(default)]
+    pub sound: Option<SoundConfigV1>,
+    /// No longer used (the server address is built into the game); kept so config files
+    /// written by earlier builds still load.
+    #[serde(default)]
+    pub community_server: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -167,7 +174,8 @@ impl Default for SynthConfigV2 {
             audio_gain: default_audio_gain(),
             playback_gain: default_playback_gain(),
             keyboard_gain: default_keyboard_gain(),
-            velocity_enabled: false,
+            // New installs start with Touch Normal.
+            velocity_enabled: true,
             velocity_min: default_velocity_min(),
             velocity_max: default_velocity_max(),
             pressure_sensitivity: default_pressure_sensitivity(),
@@ -188,21 +196,17 @@ impl Default for SynthConfig {
 }
 
 impl SynthConfig {
+    pub fn velocity_enabled(&self) -> bool {
+        match self {
+            SynthConfig::V1(_) => false,
+            SynthConfig::V2(v2) => v2.velocity_enabled,
+        }
+    }
+
     pub fn soundfont_path(&self) -> Option<&PathBuf> {
         match self {
             SynthConfig::V1(v1) => v1.soundfont_path.as_ref(),
             SynthConfig::V2(v2) => v2.soundfont_path.as_ref(),
-        }
-    }
-
-    pub fn set_soundfont_path(&mut self, path: Option<PathBuf>) {
-        match self {
-            SynthConfig::V1(v1) => {
-                let mut v2 = SynthConfigV2::from(v1.clone());
-                v2.soundfont_path = path;
-                *self = SynthConfig::V2(v2);
-            }
-            SynthConfig::V2(v2) => v2.soundfont_path = path,
         }
     }
 
@@ -263,24 +267,6 @@ impl SynthConfig {
                 *self = SynthConfig::V2(v2);
             }
             SynthConfig::V2(v2) => v2.soundfont_folders = folders,
-        }
-    }
-
-    pub fn soundfont_index(&self) -> Option<usize> {
-        match self {
-            SynthConfig::V1(_) => None,
-            SynthConfig::V2(v2) => v2.soundfont_index,
-        }
-    }
-
-    pub fn set_soundfont_index(&mut self, index: Option<usize>) {
-        match self {
-            SynthConfig::V1(v1) => {
-                let mut v2 = SynthConfigV2::from(v1.clone());
-                v2.soundfont_index = index;
-                *self = SynthConfig::V2(v2);
-            }
-            SynthConfig::V2(v2) => v2.soundfont_index = index,
         }
     }
 
@@ -348,6 +334,152 @@ pub struct DevicesConfigV1 {
 
     #[serde(default = "default_separate_channels")]
     pub separate_channels: bool,
+
+    #[serde(default)]
+    pub known_devices: Vec<KnownDeviceV1>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct KnownDeviceV1 {
+    pub id: String,
+    pub enabled: bool,
+    pub game_sound: bool,
+    /// ROLI LUMI settings; `None` until the user touches them (nothing is pushed then).
+    #[serde(default)]
+    pub lumi: Option<LumiSettingsV1>,
+    /// Microphone settings (only meaningful on the `Microphone` device).
+    #[serde(default)]
+    pub mic: Option<MicSettingsV1>,
+}
+
+/// Settings of the microphone input device.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MicSettingsV1 {
+    /// Audio input device name; `None` = system default.
+    #[serde(default)]
+    pub input_device: Option<String>,
+    /// Calibrated delay between playing and hearing a note.
+    #[serde(default)]
+    pub latency_ms: f32,
+    /// Calibrated background level in dBFS.
+    #[serde(default = "default_mic_noise_floor_db")]
+    pub noise_floor_db: f32,
+    /// -12..=12 dB shift of the detection threshold.
+    #[serde(default)]
+    pub sensitivity_db: f32,
+    /// True once a calibration has been accepted (a 0 ms delay is valid).
+    #[serde(default)]
+    pub calibrated: bool,
+}
+
+fn default_mic_noise_floor_db() -> f32 {
+    -60.0
+}
+
+impl Default for MicSettingsV1 {
+    fn default() -> Self {
+        Self {
+            input_device: None,
+            latency_ms: 0.0,
+            noise_floor_db: default_mic_noise_floor_db(),
+            sensitivity_db: 0.0,
+            calibrated: false,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum OctaveModeV1 {
+    #[default]
+    Auto,
+    Manual,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ColourModeV1 {
+    Rainbow,
+    Single,
+    #[default]
+    Piano,
+    Night,
+}
+
+/// Accepts both `Some(x)` / `None` and (files written before device-side
+/// fields became optional) a bare `x`, which counts as `Some(x)`.
+fn opt_or_plain<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OptOrPlain<T> {
+        Opt(Option<T>),
+    }
+    let OptOrPlain::Opt(v) = OptOrPlain::<T>::deserialize(d)?;
+    Ok(v)
+}
+
+/// Settings of one LUMI. The device-side fields (`light_brightness`,
+/// `menu_colour_mode`, strike/pressure sensitivity, `fixed_velocity`) are
+/// `None` until the user touches them: `None` is never pushed to the device,
+/// so its own calibration is left alone.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct LumiSettingsV1 {
+    #[serde(default)]
+    pub octave_mode: OctaveModeV1,
+    /// 0..=100
+    #[serde(default, deserialize_with = "opt_or_plain")]
+    pub light_brightness: Option<u8>,
+    /// 500..=3000
+    #[serde(default = "default_lumi_hint_lead_ms")]
+    pub hint_lead_ms: u16,
+    #[serde(default, deserialize_with = "opt_or_plain")]
+    pub menu_colour_mode: Option<ColourModeV1>,
+    /// 0..=127
+    #[serde(default, deserialize_with = "opt_or_plain")]
+    pub strike_sensitivity: Option<u8>,
+    /// 0..=127
+    #[serde(default, deserialize_with = "opt_or_plain")]
+    pub pressure_sensitivity: Option<u8>,
+    /// `None` = untouched, `Some(0)` = explicitly off, `Some(1..=127)` = on with that velocity.
+    #[serde(default, deserialize_with = "opt_or_plain")]
+    pub fixed_velocity: Option<u8>,
+}
+
+/// Value shown by the UI for a control that has not been touched yet.
+pub const LUMI_UI_BRIGHTNESS: u8 = 100;
+pub const LUMI_UI_SENSITIVITY: u8 = 64;
+pub const LUMI_UI_FIXED_VELOCITY: u8 = 100;
+
+fn default_lumi_hint_lead_ms() -> u16 {
+    1500
+}
+
+impl Default for LumiSettingsV1 {
+    fn default() -> Self {
+        Self {
+            octave_mode: OctaveModeV1::default(),
+            light_brightness: None,
+            hint_lead_ms: default_lumi_hint_lead_ms(),
+            menu_colour_mode: None,
+            strike_sensitivity: None,
+            pressure_sensitivity: None,
+            fixed_velocity: None,
+        }
+    }
+}
+
+impl LumiSettingsV1 {
+    /// Clamp every field into its documented range.
+    pub fn clamped(mut self) -> Self {
+        self.light_brightness = self.light_brightness.map(|v| v.min(100));
+        self.hint_lead_ms = self.hint_lead_ms.clamp(500, 3000);
+        self.strike_sensitivity = self.strike_sensitivity.map(|v| v.min(127));
+        self.pressure_sensitivity = self.pressure_sensitivity.map(|v| v.min(127));
+        self.fixed_velocity = self.fixed_velocity.map(|v| v.min(127));
+        self
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -361,6 +493,7 @@ impl Default for DevicesConfig {
             output: default_output(),
             input: None,
             separate_channels: default_separate_channels(),
+            known_devices: Vec::new(),
         })
     }
 }
@@ -654,5 +787,130 @@ impl PianoThemeConfig {
         match self {
             PianoThemeConfig::V1(v1) => v1.theme_name = name,
         }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RoomV1 {
+    Dry,
+    #[default]
+    SmallRoom,
+    Hall,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TouchV1 {
+    Soft,
+    #[default]
+    Normal,
+    Hard,
+    Fixed,
+}
+
+pub const A4_MIN_HZ: f32 = 430.0;
+pub const A4_MAX_HZ: f32 = 450.0;
+pub const TRIM_MIN_DB: f32 = -12.0;
+pub const TRIM_MAX_DB: f32 = 6.0;
+
+fn default_a4_hz() -> f32 {
+    440.0
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct ToneV1 {
+    #[serde(default)]
+    pub room: RoomV1,
+    #[serde(default)]
+    pub touch: TouchV1,
+    #[serde(default = "default_a4_hz")]
+    pub a4_hz: f32,
+    #[serde(default)]
+    pub trim_db: f32,
+}
+
+impl Default for ToneV1 {
+    fn default() -> Self {
+        Self {
+            room: RoomV1::default(),
+            touch: TouchV1::default(),
+            a4_hz: default_a4_hz(),
+            trim_db: 0.0,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct BankSelectionV1 {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub bank: u16,
+    #[serde(default)]
+    pub program: u16,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct SoundConfigV1 {
+    #[serde(default)]
+    pub selection: Option<BankSelectionV1>,
+    /// Keyed by full bank path string.
+    #[serde(default)]
+    pub tones: BTreeMap<String, ToneV1>,
+    #[serde(default)]
+    pub show_all_instruments: bool,
+    /// Touch of a bank that has no tone yet: carries the legacy velocity flag.
+    #[serde(default)]
+    pub default_touch: TouchV1,
+}
+
+pub fn tone_key(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+impl SoundConfigV1 {
+    /// Builds the initial sound settings from the legacy synth section.
+    pub fn migrate_from(synth: &SynthConfig) -> Self {
+        let mut out = Self {
+            default_touch: if synth.velocity_enabled() {
+                TouchV1::Normal
+            } else {
+                TouchV1::Fixed
+            },
+            ..Self::default()
+        };
+        if let Some(path) = synth.soundfont_path() {
+            out.selection = Some(BankSelectionV1 {
+                path: path.clone(),
+                bank: 0,
+                program: 0,
+            });
+            let tone = ToneV1 {
+                touch: out.default_touch,
+                ..ToneV1::default()
+            };
+            out.tones.insert(tone_key(path), tone);
+        }
+        out
+    }
+}
+
+/// Chooses which bank file to load. A selected file that no longer exists
+/// falls back to the bundled bank and reports its file name; the config
+/// entry itself is never touched.
+pub fn resolve_selection(
+    sel: Option<&BankSelectionV1>,
+    exists: impl Fn(&Path) -> bool,
+    bundled: Option<PathBuf>,
+) -> (Option<PathBuf>, Option<String>) {
+    match sel {
+        Some(s) if exists(&s.path) => (Some(s.path.clone()), None),
+        Some(s) => {
+            let name = s
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| s.path.to_string_lossy().into_owned());
+            (bundled, Some(name))
+        }
+        None => (bundled, None),
     }
 }

@@ -4,9 +4,13 @@ members = [
   "neothesia",
   "neothesia-ai",
   "neothesia-core",
-  "neothesia-image",
   "midi-file",
   "midi-io",
+  "devices",
+  "lumi",
+  "course-model",
+  "community-proto",
+  "community-server",
 ]
 
 default-members = ["neothesia"]
@@ -14,14 +18,18 @@ resolver = "2"
 
 [workspace.package]
 edition = "2024"
+# egui 0.36+ needs Rust 1.95 or newer (`rustup update stable`).
+rust-version = "1.95"
 
 [workspace.dependencies]
 neothesia-core = { path = "./neothesia-core" }
-neothesia-image = { path = "./neothesia-image" }
 midi-file = { path = "./midi-file" }
 midi-io = { path = "./midi-io" }
+devices = { path = "./devices" }
+lumi = { path = "./lumi" }
 piano-layout = { path = "./piano-layout" }
-ply-engine = "1.0.3"
+course-model = { path = "./course-model" }
+community-proto = { path = "./community-proto" }
 
 anyhow = "1"
 thiserror = "2.0"
@@ -41,7 +49,7 @@ dpi = "0.1"
 rfd = "0.17"
 cpal = "0.17"
 fluidlite = { version = "0.2", features = ["builtin"] }
-oxisynth = "0.1.0"
+oxisynth = { version = "0.1.0", features = ["sf3"] }
 embed-resource = "3.0"
 midir = "0.10"
 objc = "0.2"

@@ -1,7 +1,10 @@
-use macroquad::prelude::*;
+//! The screens draw on a virtual 1920×1080 canvas that is scaled and
+//! letterboxed into the window (see [`crate::gfx::Transform`]).
 
-pub const VIRTUAL_W: f32 = 1920.0;
-pub const VIRTUAL_H: f32 = 1080.0;
+use crate::gfx::{self, Color, draw_rectangle, mouse_position, screen_height, screen_width};
+
+pub const VIRTUAL_W: f32 = gfx::VIRTUAL_W;
+pub const VIRTUAL_H: f32 = gfx::VIRTUAL_H;
 
 pub fn vw() -> f32 {
     VIRTUAL_W
@@ -11,60 +14,28 @@ pub fn vh() -> f32 {
     VIRTUAL_H
 }
 
-fn scale_factor() -> f32 {
-    let sw = screen_width();
-    let sh = screen_height();
-    (sw / VIRTUAL_W).min(sh / VIRTUAL_H)
-}
-
-fn letterbox_offset() -> (f32, f32) {
-    let sw = screen_width();
-    let sh = screen_height();
-    let scale = scale_factor();
-    let ox = (sw - VIRTUAL_W * scale) / 2.0;
-    let oy = (sh - VIRTUAL_H * scale) / 2.0;
-    (ox, oy)
-}
-
+/// Window coordinates to virtual-canvas coordinates.
 pub fn screen_to_virtual(sx: f32, sy: f32) -> (f32, f32) {
-    let scale = scale_factor();
-    let (ox, oy) = letterbox_offset();
-    let vx = (sx - ox) / scale;
-    let vy = (sy - oy) / scale;
-    (vx, vy)
+    gfx::virtual_transform().invert(egui::pos2(sx, sy))
 }
 
+/// The pointer on the virtual canvas.
 pub fn vmouse() -> (f32, f32) {
     let (mx, my) = mouse_position();
     screen_to_virtual(mx, my)
 }
 
-pub fn setup_camera() -> Camera2D {
-    let sw = screen_width();
-    let sh = screen_height();
-    let scale = scale_factor();
-
-    let camera = Camera2D {
-        target: Vec2::new(VIRTUAL_W / 2.0, VIRTUAL_H / 2.0),
-        zoom: Vec2::new(2.0 * scale / sw, 2.0 * scale / sh),
-        offset: Vec2::new(0.0, 0.0),
-        rotation: 0.0,
-        render_target: None,
-        viewport: None,
-    };
-
-    set_camera(&camera);
-    camera
+/// Draw on the virtual canvas from here on.
+pub fn setup_camera() {
+    gfx::set_virtual_camera();
 }
 
+/// Paint the bars around the canvas black (call in window coordinates).
 pub fn clear_letterbox() {
-    let sw = screen_width();
-    let sh = screen_height();
-    let scale = scale_factor();
-    let (ox, oy) = letterbox_offset();
-
+    let (sw, sh) = (screen_width(), screen_height());
+    let t = gfx::virtual_transform();
+    let (ox, oy) = (t.offset.x, t.offset.y);
     let black = Color::new(0.0, 0.0, 0.0, 1.0);
-
     if ox > 0.0 {
         draw_rectangle(0.0, 0.0, ox, sh, black);
         draw_rectangle(sw - ox, 0.0, ox, sh, black);

@@ -1,8 +1,12 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 mod model;
 
-pub use model::ColorSchemaV1;
+pub use model::{
+    resolve_selection, BankSelectionV1, RoomV1, SoundConfigV1, ToneV1, TouchV1,
+    ColorSchemaV1, ColourModeV1, KnownDeviceV1, LumiSettingsV1, MicSettingsV1, OctaveModeV1, LUMI_UI_BRIGHTNESS,
+    LUMI_UI_FIXED_VELOCITY, LUMI_UI_SENSITIVITY,
+};
 use model::{
     AppearanceConfig, AppearanceConfigV1, DevicesConfig, DevicesConfigV1, FilterState, History,
     HistoryV1, LayoutConfig, LayoutConfigV1, Model, PianoThemeConfig, PlaybackConfig, PlaybackConfigV1,
@@ -49,6 +53,8 @@ impl Model {
             appearance,
             song_library,
             piano_theme,
+            sound,
+            community_server,
         } = config;
 
         Self {
@@ -61,11 +67,18 @@ impl Model {
             appearance: AppearanceConfig::V1(appearance),
             song_library,
             piano_theme,
+            sound: Some(sound),
+            community_server,
         }
     }
 
     fn build(self) -> Config {
+        let sound = self
+            .sound
+            .unwrap_or_else(|| SoundConfigV1::migrate_from(&self.synth));
         Config {
+            sound,
+            community_server: self.community_server,
             playback: match self.playback {
                 PlaybackConfig::V1(v) => v,
             },
@@ -102,6 +115,8 @@ pub struct Config {
     keyboard_layout: LayoutConfigV1,
     song_library: SongLibraryConfig,
     piano_theme: PianoThemeConfig,
+    sound: SoundConfigV1,
+    community_server: Option<String>,
 }
 
 impl Default for Config {
@@ -171,10 +186,6 @@ impl Config {
         self.synth_config.soundfont_path()
     }
 
-    pub fn set_soundfont_path(&mut self, soundfont_path: Option<PathBuf>) {
-        self.synth_config.set_soundfont_path(soundfont_path);
-    }
-
     pub fn output(&self) -> Option<&str> {
         self.devices.output.as_deref()
     }
@@ -183,12 +194,66 @@ impl Config {
         self.devices.output = output;
     }
 
-    pub fn input(&self) -> Option<&str> {
-        self.devices.input.as_deref()
+    pub fn known_devices(&self) -> &[KnownDeviceV1] {
+        &self.devices.known_devices
     }
 
-    pub fn set_input<D: std::fmt::Display>(&mut self, v: Option<D>) {
-        self.devices.input = v.map(|v| v.to_string());
+    /// LUMI settings of a device; `None` = never configured (defaults apply).
+    pub fn lumi_settings(&self, id: &str) -> Option<&LumiSettingsV1> {
+        self.devices
+            .known_devices
+            .iter()
+            .find(|d| d.id == id)
+            .and_then(|d| d.lumi.as_ref())
+    }
+
+    pub fn set_lumi_settings(&mut self, id: &str, s: LumiSettingsV1) {
+        let s = s.clamped();
+        match self.devices.known_devices.iter_mut().find(|d| d.id == id) {
+            Some(d) => d.lumi = Some(s),
+            None => self.devices.known_devices.push(KnownDeviceV1 {
+                id: id.to_owned(),
+                enabled: true,
+                game_sound: true,
+                lumi: Some(s),
+                mic: None,
+            }),
+        }
+    }
+
+    /// Microphone settings; `None` = never configured (defaults apply).
+    pub fn mic_settings(&self, id: &str) -> Option<&MicSettingsV1> {
+        self.devices
+            .known_devices
+            .iter()
+            .find(|d| d.id == id)
+            .and_then(|d| d.mic.as_ref())
+    }
+
+    pub fn set_mic_settings(&mut self, id: &str, s: MicSettingsV1) {
+        let s = MicSettingsV1 {
+            sensitivity_db: s.sensitivity_db.clamp(-12.0, 12.0),
+            ..s
+        };
+        match self.devices.known_devices.iter_mut().find(|d| d.id == id) {
+            Some(d) => d.mic = Some(s),
+            // Off and silent until the user enables it.
+            None => self.devices.known_devices.push(KnownDeviceV1 {
+                id: id.to_owned(),
+                enabled: false,
+                game_sound: false,
+                lumi: None,
+                mic: Some(s),
+            }),
+        }
+    }
+
+    pub fn set_known_devices(&mut self, v: Vec<KnownDeviceV1>) {
+        self.devices.known_devices = v;
+    }
+
+    pub fn legacy_input(&self) -> Option<&str> {
+        self.devices.input.as_deref()
     }
 
     pub fn background_color(&self) -> (u8, u8, u8) {
@@ -261,10 +326,7 @@ impl Config {
     }
 
     pub fn velocity_enabled(&self) -> bool {
-        match &self.synth_config {
-            SynthConfig::V1(_) => false,
-            SynthConfig::V2(v2) => v2.velocity_enabled,
-        }
+        self.touch() != TouchV1::Fixed
     }
 
     pub fn set_velocity_enabled(&mut self, enabled: bool) {
@@ -278,6 +340,54 @@ impl Config {
                 self.synth_config = SynthConfig::V2(v2);
             }
             SynthConfig::V2(v2) => v2.velocity_enabled = enabled,
+        }
+        self.sound.default_touch = if enabled { TouchV1::Normal } else { TouchV1::Fixed };
+        if let Some(path) = self.sound.selection.as_ref().map(|s| s.path.clone()) {
+            let mut tone = self.tone_for(&path);
+            tone.touch = if enabled { TouchV1::Normal } else { TouchV1::Fixed };
+            self.set_tone_for(&path, tone);
+        }
+    }
+
+    pub fn sound(&self) -> &SoundConfigV1 {
+        &self.sound
+    }
+
+    pub fn bank_selection(&self) -> Option<&BankSelectionV1> {
+        self.sound.selection.as_ref()
+    }
+
+    pub fn set_bank_selection(&mut self, sel: BankSelectionV1) {
+        self.sound.selection = Some(sel);
+    }
+
+    pub fn set_show_all_instruments(&mut self, show: bool) {
+        self.sound.show_all_instruments = show;
+    }
+
+    pub fn tone_for(&self, bank_path: &Path) -> ToneV1 {
+        self.sound
+            .tones
+            .get(&model::tone_key(bank_path))
+            .copied()
+            .unwrap_or(ToneV1 {
+                touch: self.sound.default_touch,
+                ..ToneV1::default()
+            })
+    }
+
+    pub fn set_tone_for(&mut self, bank_path: &Path, mut tone: ToneV1) {
+        tone.a4_hz = tone.a4_hz.clamp(model::A4_MIN_HZ, model::A4_MAX_HZ);
+        tone.trim_db = tone.trim_db.clamp(model::TRIM_MIN_DB, model::TRIM_MAX_DB);
+        self.sound.tones.insert(model::tone_key(bank_path), tone);
+    }
+
+    /// Touch of the selected bank. With no selection, falls back to the
+    /// legacy velocity flag so unmigrated configs keep their behaviour.
+    pub fn touch(&self) -> TouchV1 {
+        match self.bank_selection() {
+            Some(sel) => self.tone_for(&sel.path).touch,
+            None => self.sound.default_touch,
         }
     }
 
@@ -458,5 +568,276 @@ impl Config {
             std::fs::create_dir_all(path.parent().unwrap()).ok();
             std::fs::write(path, s).ok();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(src: &str) -> Config {
+        let model: Model = ron_options().from_str(src).unwrap();
+        model.build()
+    }
+
+    #[test]
+    fn old_config_without_known_devices_loads() {
+        let cfg = parse(
+            r#"(devices: V1(output: Some("Out"), input: Some("Piano"), separate_channels: false))"#,
+        );
+        assert!(cfg.known_devices().is_empty());
+        assert_eq!(cfg.legacy_input(), Some("Piano"));
+    }
+
+    #[test]
+    fn known_devices_roundtrip() {
+        let mut cfg = Config::from_model_default();
+        let v = vec![
+            KnownDeviceV1 {
+                id: "A".into(),
+                enabled: true,
+                game_sound: false,
+                lumi: None,
+                mic: None,
+            },
+            KnownDeviceV1 {
+                id: "B #2".into(),
+                enabled: false,
+                game_sound: true,
+                lumi: Some(LumiSettingsV1 {
+                    octave_mode: OctaveModeV1::Manual,
+                    light_brightness: Some(40),
+                    hint_lead_ms: 2000,
+                    menu_colour_mode: Some(ColourModeV1::Night),
+                    strike_sensitivity: Some(10),
+                    pressure_sensitivity: None,
+                    fixed_velocity: Some(90),
+                }),
+                mic: None,
+            },
+        ];
+        cfg.set_known_devices(v.clone());
+        let s = ron_options()
+            .to_string(&Model::from_config(cfg))
+            .unwrap();
+        let back = parse(&s);
+        assert_eq!(back.known_devices(), v.as_slice());
+    }
+
+    #[test]
+    fn lumi_settings_default_when_missing() {
+        // Config written before LUMI settings existed: no `lumi` key at all.
+        let cfg = parse(
+            r#"(devices: V1(output: None, input: None, separate_channels: false, known_devices: [(id: "LUMI Keys", enabled: true, game_sound: true)]))"#,
+        );
+        assert_eq!(cfg.known_devices().len(), 1);
+        assert_eq!(cfg.lumi_settings("LUMI Keys"), None);
+        let d = LumiSettingsV1::default();
+        assert_eq!(d.octave_mode, OctaveModeV1::Auto);
+        assert_eq!((d.light_brightness, d.hint_lead_ms), (None, 1500));
+        assert_eq!(d.menu_colour_mode, None);
+        assert_eq!((d.strike_sensitivity, d.pressure_sensitivity, d.fixed_velocity), (None, None, None));
+        // A partial `lumi` struct fills the rest with defaults.
+        let cfg = parse(
+            r#"(devices: V1(output: None, input: None, separate_channels: false, known_devices: [(id: "L", enabled: true, game_sound: true, lumi: Some(strike_sensitivity: 5))]))"#,
+        );
+        let s = cfg.lumi_settings("L").unwrap();
+        // Bare values (the pre-Option format) count as touched.
+        assert_eq!(s.strike_sensitivity, Some(5));
+        assert_eq!(s.light_brightness, None);
+        // Full old-format struct with bare values everywhere.
+        let cfg = parse(
+            r#"(devices: V1(output: None, input: None, separate_channels: false, known_devices: [(id: "L", enabled: true, game_sound: true, lumi: Some(octave_mode: Manual, light_brightness: 55, hint_lead_ms: 900, menu_colour_mode: Night, strike_sensitivity: 30, pressure_sensitivity: 40, fixed_velocity: None))]))"#,
+        );
+        let s = cfg.lumi_settings("L").unwrap();
+        assert_eq!(s.octave_mode, OctaveModeV1::Manual);
+        assert_eq!(s.light_brightness, Some(55));
+        assert_eq!(s.menu_colour_mode, Some(ColourModeV1::Night));
+        assert_eq!((s.strike_sensitivity, s.pressure_sensitivity), (Some(30), Some(40)));
+        assert_eq!(s.fixed_velocity, None);
+        // Old `fixed_velocity: Some(90)` and new `Some(..)` forms both load.
+        let cfg = parse(
+            r#"(devices: V1(output: None, input: None, separate_channels: false, known_devices: [(id: "L", enabled: true, game_sound: true, lumi: Some(fixed_velocity: Some(90), light_brightness: Some(20)))]))"#,
+        );
+        let s = cfg.lumi_settings("L").unwrap();
+        assert_eq!((s.fixed_velocity, s.light_brightness), (Some(90), Some(20)));
+    }
+
+    #[test]
+    fn lumi_settings_roundtrip() {
+        let mut cfg = Config::from_model_default();
+        let s = LumiSettingsV1 {
+            octave_mode: OctaveModeV1::Manual,
+            light_brightness: Some(55),
+            hint_lead_ms: 800,
+            menu_colour_mode: Some(ColourModeV1::Rainbow),
+            strike_sensitivity: Some(33),
+            pressure_sensitivity: Some(99),
+            fixed_velocity: Some(100),
+        };
+        cfg.set_lumi_settings("LUMI Keys", s.clone());
+        let text = ron_options().to_string(&Model::from_config(cfg)).unwrap();
+        let back = parse(&text);
+        assert_eq!(back.lumi_settings("LUMI Keys"), Some(&s));
+    }
+
+    #[test]
+    fn lumi_settings_are_clamped() {
+        let mut cfg = Config::from_model_default();
+        cfg.set_lumi_settings(
+            "L",
+            LumiSettingsV1 {
+                light_brightness: Some(250),
+                hint_lead_ms: 10,
+                strike_sensitivity: Some(200),
+                fixed_velocity: Some(200),
+                ..Default::default()
+            },
+        );
+        let s = cfg.lumi_settings("L").unwrap();
+        assert_eq!(
+            (s.light_brightness, s.hint_lead_ms, s.strike_sensitivity),
+            (Some(100), 500, Some(127))
+        );
+        assert_eq!(s.fixed_velocity, Some(127));
+    }
+
+    impl Config {
+        fn from_model_default() -> Self {
+            Model::default().build()
+        }
+    }
+
+    #[test]
+    fn sound_defaults() {
+        let cfg = Config::from_model_default();
+        assert!(cfg.bank_selection().is_none());
+        assert!(!cfg.sound().show_all_instruments);
+        let t = cfg.tone_for(Path::new("/x/a.sf2"));
+        assert_eq!(t, ToneV1::default());
+        assert_eq!((t.room, t.touch, t.a4_hz, t.trim_db), (RoomV1::SmallRoom, TouchV1::Normal, 440.0, 0.0));
+        assert_eq!(cfg.touch(), TouchV1::Normal);
+    }
+
+    #[test]
+    fn migrate_velocity_flag() {
+        let off = parse(r#"(synth: V2(soundfont_folders: [], velocity_enabled: false, soundfont_path: Some("/a/x.sf2")))"#);
+        assert_eq!(off.touch(), TouchV1::Fixed);
+        assert!(!off.velocity_enabled());
+        let on = parse(r#"(synth: V2(soundfont_folders: [], velocity_enabled: true, soundfont_path: Some("/a/x.sf2")))"#);
+        assert_eq!(on.touch(), TouchV1::Normal);
+        assert!(on.velocity_enabled());
+        // No soundfont: the legacy flag still decides.
+        let none = parse(r#"(synth: V2(soundfont_folders: [], velocity_enabled: false))"#);
+        assert_eq!(none.touch(), TouchV1::Fixed);
+    }
+
+    #[test]
+    fn legacy_fixed_touch_survives_first_bank_pick() {
+        let mut cfg = parse(r#"(synth: V2(soundfont_folders: [], velocity_enabled: false))"#);
+        assert_eq!(cfg.touch(), TouchV1::Fixed);
+        cfg.set_bank_selection(BankSelectionV1 { path: PathBuf::from("/a/x.sf2"), bank: 0, program: 0 });
+        assert_eq!(cfg.touch(), TouchV1::Fixed);
+        assert_eq!(cfg.tone_for(Path::new("/a/x.sf2")).touch, TouchV1::Fixed);
+    }
+
+    #[test]
+    fn migrate_soundfont_path_to_selection() {
+        let cfg = parse(r#"(synth: V2(soundfont_folders: [], soundfont_path: Some("/a/x.sf2")))"#);
+        let sel = cfg.bank_selection().unwrap();
+        assert_eq!(sel.path, PathBuf::from("/a/x.sf2"));
+        assert_eq!((sel.bank, sel.program), (0, 0));
+        assert!(cfg.sound().tones.contains_key("/a/x.sf2"));
+    }
+
+    #[test]
+    fn sound_section_roundtrips_and_wins_over_migration() {
+        let mut cfg = Config::from_model_default();
+        cfg.set_bank_selection(BankSelectionV1 { path: "/b/y.sf2".into(), bank: 8, program: 1 });
+        let ron = ron_options().to_string(&Model::from_config(cfg)).unwrap();
+        let back = parse(&ron);
+        assert_eq!(back.bank_selection().unwrap().program, 1);
+    }
+
+    #[test]
+    fn tone_clamps() {
+        let mut cfg = Config::from_model_default();
+        let p = Path::new("/a/x.sf2");
+        cfg.set_tone_for(p, ToneV1 { a4_hz: 500.0, trim_db: -40.0, ..ToneV1::default() });
+        assert_eq!((cfg.tone_for(p).a4_hz, cfg.tone_for(p).trim_db), (450.0, -12.0));
+        cfg.set_tone_for(p, ToneV1 { a4_hz: 400.0, trim_db: 20.0, ..ToneV1::default() });
+        assert_eq!((cfg.tone_for(p).a4_hz, cfg.tone_for(p).trim_db), (430.0, 6.0));
+    }
+
+    #[test]
+    fn tone_keyed_by_path() {
+        let mut cfg = Config::from_model_default();
+        let a = Path::new("/one/piano.sf2");
+        let b = Path::new("/two/piano.sf2");
+        cfg.set_tone_for(a, ToneV1 { room: RoomV1::Hall, ..ToneV1::default() });
+        assert_eq!(cfg.tone_for(a).room, RoomV1::Hall);
+        assert_eq!(cfg.tone_for(b).room, RoomV1::SmallRoom);
+    }
+
+    #[test]
+    fn resolve_missing_falls_back() {
+        let sel = BankSelectionV1 { path: "/gone/old.sf2".into(), bank: 0, program: 0 };
+        let bundled = Some(PathBuf::from("/app/default.sf2"));
+        let (load, missing) = resolve_selection(Some(&sel), |_| false, bundled.clone());
+        assert_eq!(load, bundled);
+        assert_eq!(missing.as_deref(), Some("old.sf2"));
+        let (load, missing) = resolve_selection(Some(&sel), |_| true, bundled.clone());
+        assert_eq!(load, Some(PathBuf::from("/gone/old.sf2")));
+        assert_eq!(missing, None);
+        let (load, missing) = resolve_selection(None, |_| true, bundled.clone());
+        assert_eq!((load, missing), (bundled, None));
+    }
+
+    #[test]
+    fn old_config_without_sound_loads() {
+        let cfg = parse("(waterfall: V1(animation_speed: 400.0))");
+        assert!(cfg.bank_selection().is_none());
+        assert_eq!(cfg.touch(), TouchV1::Normal);
+    }
+
+    #[test]
+    fn mic_settings_roundtrip() {
+        let mut cfg = Config::from_model_default();
+        let m = MicSettingsV1 {
+            input_device: Some("USB Mic".into()),
+            latency_ms: 85.0,
+            noise_floor_db: -52.0,
+            sensitivity_db: 3.0,
+            calibrated: true,
+        };
+        cfg.set_mic_settings("Microphone", m.clone());
+        assert_eq!(cfg.mic_settings("Microphone"), Some(&m));
+        assert_eq!(cfg.mic_settings("Other"), None);
+        // Creating the entry must not enable the microphone.
+        let d = &cfg.known_devices()[0];
+        assert!(!d.enabled && !d.game_sound);
+        let s = ron_options().to_string(&Model::from_config(cfg)).unwrap();
+        let back = parse(&s);
+        assert_eq!(back.mic_settings("Microphone"), Some(&m));
+    }
+
+    #[test]
+    fn old_config_without_mic_loads() {
+        let cfg = parse(
+            r#"(devices: V1(output: None, input: None, separate_channels: false, known_devices: [(id: "Microphone", enabled: true, game_sound: true)]))"#,
+        );
+        assert_eq!(cfg.known_devices().len(), 1);
+        assert_eq!(cfg.mic_settings("Microphone"), None);
+        let d = MicSettingsV1::default();
+        assert_eq!(
+            (d.input_device, d.latency_ms, d.noise_floor_db, d.sensitivity_db),
+            (None, 0.0, -60.0, 0.0)
+        );
+        // A partial `mic` struct fills the rest with defaults.
+        let cfg = parse(
+            r#"(devices: V1(output: None, input: None, separate_channels: false, known_devices: [(id: "Microphone", enabled: true, game_sound: false, mic: Some(latency_ms: 90.0))]))"#,
+        );
+        let m = cfg.mic_settings("Microphone").unwrap();
+        assert_eq!((m.latency_ms, m.noise_floor_db), (90.0, -60.0));
     }
 }

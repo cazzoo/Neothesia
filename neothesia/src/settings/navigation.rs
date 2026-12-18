@@ -1,43 +1,55 @@
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::design::{colors, radius, sizes, spacing};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     General,
+    Devices,
     Midi,
     Audio,
+    PianoSound,
     Themes,
     Folders,
+    Community,
 }
 
 impl SettingsTab {
     pub fn label(&self) -> &'static str {
         match self {
             SettingsTab::General => "General",
+            SettingsTab::Devices => "Devices",
             SettingsTab::Midi => "MIDI Setup",
             SettingsTab::Audio => "Audio",
+            SettingsTab::PianoSound => "Piano sound",
             SettingsTab::Themes => "Themes",
             SettingsTab::Folders => "Library Management",
+            SettingsTab::Community => "Community",
         }
     }
 
     pub fn icon(&self) -> &'static str {
         match self {
             SettingsTab::General => "⚙",
+            SettingsTab::Devices => "⌨",
             SettingsTab::Midi => "🎹",
             SettingsTab::Audio => "🔊",
+            SettingsTab::PianoSound => "🎶",
             SettingsTab::Themes => "🎨",
             SettingsTab::Folders => "📚",
+            SettingsTab::Community => "🌐",
         }
     }
 
     pub fn all() -> Vec<SettingsTab> {
         vec![
             SettingsTab::General,
+            SettingsTab::Devices,
             SettingsTab::Midi,
             SettingsTab::Audio,
+            SettingsTab::PianoSound,
             SettingsTab::Themes,
             SettingsTab::Folders,
+            SettingsTab::Community,
         ]
     }
 }

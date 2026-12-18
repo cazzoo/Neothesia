@@ -1,4 +1,4 @@
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::design::{colors, spacing};
 
 use crate::scene::ply_fonts;
@@ -9,8 +9,71 @@ pub enum NavItem {
     Back,
     Library,
     FreePlay,
+    /// Today's practice.
     Practice,
+    Courses,
+    Community,
+    Profile,
     Settings,
+}
+
+impl NavItem {
+    /// What a header click opens. `song` goes along to Free Play when it is opened from a song.
+    pub fn event(self, song: Option<crate::Song>) -> crate::NeothesiaEvent {
+        use crate::NeothesiaEvent as E;
+        match self {
+            NavItem::Back => E::Back,
+            NavItem::Library => E::ShowSongLibrary(None),
+            NavItem::FreePlay => E::FreePlay(song),
+            NavItem::Practice => E::StartPractice,
+            NavItem::Courses => E::ShowCourses,
+            NavItem::Community => E::ShowCommunity,
+            NavItem::Profile => E::ShowProfile,
+            NavItem::Settings => E::ShowSettings,
+        }
+    }
+
+    /// Items shown in the header, in order.
+    pub fn header_items() -> [(NavItem, &'static str); 7] {
+        [
+            (NavItem::Library, "Library"),
+            (NavItem::Courses, "Courses"),
+            (NavItem::Community, "Community"),
+            (NavItem::Practice, "Today's practice"),
+            (NavItem::FreePlay, "Free Play"),
+            (NavItem::Profile, "Profile"),
+            (NavItem::Settings, "Settings"),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod nav_tests {
+    use super::*;
+    use crate::NeothesiaEvent as E;
+
+    #[test]
+    fn header_offers_community() {
+        let items = NavItem::header_items();
+        let courses = items.iter().position(|(n, _)| *n == NavItem::Courses).unwrap();
+        assert_eq!(items[courses + 1], (NavItem::Community, "Community"), "placed after Courses");
+        assert!(matches!(NavItem::Community.event(None), crate::NeothesiaEvent::ShowCommunity));
+    }
+
+    #[test]
+    fn every_header_item_opens_its_page() {
+        let items: Vec<NavItem> = NavItem::header_items().iter().map(|(n, _)| *n).collect();
+        for n in [NavItem::Courses, NavItem::Practice, NavItem::Profile] {
+            assert!(items.contains(&n), "{n:?} missing from header");
+        }
+        assert!(matches!(NavItem::Back.event(None), E::Back));
+        assert!(matches!(NavItem::Library.event(None), E::ShowSongLibrary(None)));
+        assert!(matches!(NavItem::Courses.event(None), E::ShowCourses));
+        assert!(matches!(NavItem::Practice.event(None), E::StartPractice));
+        assert!(matches!(NavItem::Profile.event(None), E::ShowProfile));
+        assert!(matches!(NavItem::Settings.event(None), E::ShowSettings));
+        assert!(matches!(NavItem::FreePlay.event(None), E::FreePlay(None)));
+    }
 }
 
 pub struct Header {
@@ -28,8 +91,29 @@ impl Header {
         }
     }
 
-    pub fn set_active_nav(&mut self, nav: NavItem) {
-        self.active_nav = nav;
+    /// Header for a page: `active` is highlighted; every page but the Library has Back.
+    pub fn for_page(active: NavItem) -> Self {
+        Self {
+            active_nav: active,
+            show_back_button: active != NavItem::Library,
+            ..Self::new()
+        }
+    }
+
+    /// Draw the header and turn a click into the event to send.
+    /// Header with the back button, for pages reached from a tab (a song, a score).
+    pub fn with_back(active: NavItem) -> Self {
+        Self { show_back_button: true, ..Self::for_page(active) }
+    }
+
+    pub fn render_nav(
+        &mut self,
+        mx: f32,
+        my: f32,
+        mouse_pressed: bool,
+        song: Option<crate::Song>,
+    ) -> Option<crate::NeothesiaEvent> {
+        self.render(mx, my, mouse_pressed).map(|nav| nav.event(song))
     }
 
     pub fn render(&mut self, mx: f32, my: f32, mouse_pressed: bool) -> Option<NavItem> {
@@ -99,11 +183,7 @@ impl Header {
 
         let nav_x = logo_x + 280.0;
         let nav_y = self.height / 2.0 + 6.0;
-        let nav_items = [
-            (NavItem::Library, "Library"),
-            (NavItem::FreePlay, "🎹 Free Play"),
-            (NavItem::Settings, "Settings"),
-        ];
+        let nav_items = NavItem::header_items();
 
         let mut current_x = nav_x;
         for (nav, label) in nav_items.iter() {
@@ -182,6 +262,9 @@ impl Header {
 
         let (avatar_r, avatar_g, avatar_b) = colors::to_normalized(colors::PRIMARY);
         let avatar_alpha = if is_avatar_hovered { 0.2 } else { 0.0 };
+        if is_avatar_hovered && mouse_pressed && self.active_nav != NavItem::Profile {
+            clicked_nav = Some(NavItem::Profile);
+        }
         draw_circle(
             avatar_x + avatar_size / 2.0,
             avatar_y + avatar_size / 2.0,

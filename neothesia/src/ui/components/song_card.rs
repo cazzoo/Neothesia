@@ -1,6 +1,6 @@
 use crate::scene::ply_fonts;
 use crate::song_library::SongEntry;
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::design::{colors, spacing};
 
 use super::progress_bar::ProgressBar;
@@ -48,6 +48,8 @@ pub struct SongCard {
     pub stars: u8,
     pub is_selected: bool,
     pub is_hovered: bool,
+    /// The file came from the community library.
+    pub community: bool,
 }
 
 impl SongCard {
@@ -56,6 +58,7 @@ impl SongCard {
         let progress = Self::calculate_progress(&song);
         let stars = Self::calculate_stars(&song);
 
+        let community = crate::community::local::is_community_file(&song.file_path);
         Self {
             x,
             y,
@@ -67,6 +70,7 @@ impl SongCard {
             stars,
             is_selected: false,
             is_hovered: false,
+            community,
         }
     }
 
@@ -170,6 +174,16 @@ impl SongCard {
             22.0,
             Color::new(icon_r, icon_g, icon_b, 1.0),
         );
+
+        if self.community {
+            ply_fonts::draw_body(
+                "community",
+                icon_x + 58.0,
+                icon_y + 28.0,
+                12.0,
+                Color::new(0.8, 0.8, 1.0, 0.9),
+            );
+        }
 
         let stars_x = self.x + self.width - spacing::LG - 80.0;
         let stars_y = icon_y + 8.0;

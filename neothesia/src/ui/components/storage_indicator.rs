@@ -1,4 +1,4 @@
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::design::{colors, effects, radius, sizes};
 
 pub struct StorageIndicator {

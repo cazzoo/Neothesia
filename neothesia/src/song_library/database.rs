@@ -47,12 +47,35 @@ pub trait SongRepository: Send + Sync {
     ) -> Result<()>;
     fn get_high_scores(&self, song_id: i64, limit: i64) -> Result<Vec<HighScoreEntry>>;
     fn get_best_score(&self, song_id: i64) -> Result<Option<HighScoreEntry>>;
+    fn find_song_id_by_path(&self, path: &Path) -> Result<Option<i64>>;
     fn scan_directories(&self, _directories: &[PathBuf]) -> Result<usize> {
         Ok(0)
     }
 }
 
-const CURRENT_SCHEMA_VERSION: i32 = 3;
+const RUNS_SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        song_key TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        speed REAL NOT NULL,
+        timed INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_runs_song_key ON runs(song_key, started_at);
+    CREATE TABLE IF NOT EXISTS run_notes (
+        run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        idx INTEGER NOT NULL,
+        time_s REAL NOT NULL,
+        pitch INTEGER NOT NULL,
+        hand INTEGER NOT NULL,
+        hit INTEGER NOT NULL,
+        timing_ms REAL NOT NULL DEFAULT 0.0,
+        wrong_near INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (run_id, idx)
+    );
+";
+
+const CURRENT_SCHEMA_VERSION: i32 = 7;
 
 struct DatabaseConnection {
     conn: Connection,
@@ -131,6 +154,18 @@ impl DatabaseConnection {
         }
         if from_version < 3 {
             self.migrate_to_v3()?;
+        }
+        if from_version < 4 {
+            self.migrate_to_v4()?;
+        }
+        if from_version < 5 {
+            self.migrate_to_v5()?;
+        }
+        if from_version < 6 {
+            self.migrate_to_v6()?;
+        }
+        if from_version < 7 {
+            self.migrate_to_v7()?;
         }
 
         Ok(())
@@ -240,7 +275,63 @@ impl DatabaseConnection {
         Ok(())
     }
 
+    /// Course lesson progress replaces the unused learning-path tables.
+    fn migrate_to_v4(&mut self) -> Result<()> {
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS lesson_progress (
+                course_id TEXT NOT NULL,
+                lesson_id TEXT NOT NULL,
+                best_stars INTEGER NOT NULL DEFAULT 0,
+                best_accuracy REAL NOT NULL DEFAULT 0.0,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                skipped INTEGER NOT NULL DEFAULT 0,
+                last_day INTEGER NOT NULL DEFAULT 0,
+                review_step INTEGER NOT NULL DEFAULT 0,
+                due_day INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (course_id, lesson_id)
+            )",
+            [],
+        )?;
+
+        self.conn.execute("DROP TABLE IF EXISTS learning_progress", [])?;
+        self.conn.execute("DROP TABLE IF EXISTS skill_metrics", [])?;
+
+        self.conn
+            .execute("UPDATE schema_version SET version = 4", [])?;
+
+        Ok(())
+    }
+
+    /// Per-note run recordings for weakness coaching.
+    fn migrate_to_v5(&mut self) -> Result<()> {
+        self.conn.execute_batch(RUNS_SCHEMA)?;
+        self.conn
+            .execute("UPDATE schema_version SET version = 5", [])?;
+        Ok(())
+    }
+
+    /// Progression state replaces the unused score-only achievements and challenges tables.
+    fn migrate_to_v6(&mut self) -> Result<()> {
+        self.conn.execute_batch(crate::progress::store::SCHEMA)?;
+        self.conn.execute("DROP TABLE IF EXISTS achievements", [])?;
+        self.conn.execute("DROP TABLE IF EXISTS challenges", [])?;
+        self.conn
+            .execute("UPDATE schema_version SET version = 6", [])?;
+        Ok(())
+    }
+
+    /// Songs and courses downloaded from the community server.
+    fn migrate_to_v7(&mut self) -> Result<()> {
+        self.conn.execute_batch(crate::community::local::SCHEMA)?;
+        self.conn
+            .execute("UPDATE schema_version SET version = 7", [])?;
+        Ok(())
+    }
+
     fn create_schema(&mut self) -> Result<()> {
+        self.conn.execute_batch(RUNS_SCHEMA)?;
+        self.conn.execute_batch(crate::community::local::SCHEMA)?;
+        self.conn.execute_batch(crate::progress::store::SCHEMA)?;
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS songs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -276,30 +367,6 @@ impl DatabaseConnection {
         )?;
 
         self.conn.execute(
-            "CREATE TABLE IF NOT EXISTS achievements (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                description TEXT NOT NULL,
-                unlocked_at INTEGER,
-                progress REAL DEFAULT 0.0
-            )",
-            [],
-        )?;
-
-        self.conn.execute(
-            "CREATE TABLE IF NOT EXISTS challenges (
-                id TEXT PRIMARY KEY,
-                challenge_type TEXT NOT NULL,
-                target REAL NOT NULL,
-                progress REAL DEFAULT 0.0,
-                completed INTEGER DEFAULT 0,
-                created_at INTEGER NOT NULL,
-                expires_at INTEGER NOT NULL
-            )",
-            [],
-        )?;
-
-        self.conn.execute(
             "CREATE TABLE IF NOT EXISTS high_scores (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 song_id INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
@@ -317,24 +384,17 @@ impl DatabaseConnection {
         )?;
 
         self.conn.execute(
-            "CREATE TABLE IF NOT EXISTS learning_progress (
-                path_id TEXT NOT NULL,
-                stage_id TEXT NOT NULL,
-                completed INTEGER DEFAULT 0,
-                completed_at INTEGER,
-                PRIMARY KEY (path_id, stage_id)
-            )",
-            [],
-        )?;
-
-        self.conn.execute(
-            "CREATE TABLE IF NOT EXISTS skill_metrics (
-                date INTEGER PRIMARY KEY,
-                avg_accuracy REAL DEFAULT 0.0,
-                avg_streak INTEGER DEFAULT 0,
-                max_streak INTEGER DEFAULT 0,
-                songs_played INTEGER DEFAULT 0,
-                total_play_time INTEGER DEFAULT 0
+            "CREATE TABLE IF NOT EXISTS lesson_progress (
+                course_id TEXT NOT NULL,
+                lesson_id TEXT NOT NULL,
+                best_stars INTEGER NOT NULL DEFAULT 0,
+                best_accuracy REAL NOT NULL DEFAULT 0.0,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                skipped INTEGER NOT NULL DEFAULT 0,
+                last_day INTEGER NOT NULL DEFAULT 0,
+                review_step INTEGER NOT NULL DEFAULT 0,
+                due_day INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (course_id, lesson_id)
             )",
             [],
         )?;
@@ -409,8 +469,17 @@ impl SqliteSongRepository {
         Ok(base_dir.join("song_library.db"))
     }
 
+    pub fn path(&self) -> &Path {
+        &self.db_path
+    }
+
     fn get_connection(&self) -> Result<Connection> {
         Connection::open(&self.db_path).map_err(Into::into)
+    }
+
+    /// Connection for sibling modules (course progress).
+    pub(crate) fn connection(&self) -> Result<Connection> {
+        self.get_connection()
     }
 
     fn build_where_clause(filter: &FilterState) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
@@ -874,6 +943,28 @@ impl SongRepository for SqliteSongRepository {
         Ok(entries)
     }
 
+    fn find_song_id_by_path(&self, path: &Path) -> Result<Option<i64>> {
+        let conn = self.get_connection()?;
+        let mut candidates = vec![path.to_path_buf()];
+        if let Ok(canonical) = std::fs::canonicalize(path)
+            && canonical != path
+        {
+            candidates.push(canonical);
+        }
+        for candidate in candidates {
+            match conn.query_row(
+                "SELECT id FROM songs WHERE file_path = ?1",
+                params![candidate.to_string_lossy().to_string()],
+                |row| row.get::<_, i64>(0),
+            ) {
+                Ok(id) => return Ok(Some(id)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(None)
+    }
+
     fn get_best_score(&self, song_id: i64) -> Result<Option<HighScoreEntry>> {
         let conn = self.get_connection()?;
 
@@ -914,15 +1005,43 @@ impl SongRepository for SqliteSongRepository {
 mod tests {
     use super::*;
 
-    fn create_test_repo() -> SqliteSongRepository {
-        let db_path = PathBuf::from("/tmp/test_song_library.db");
-        let _ = std::fs::remove_file(&db_path);
-        SqliteSongRepository::new(db_path).unwrap()
+    fn create_test_repo() -> (tempfile::TempDir, SqliteSongRepository) {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("test_song_library.db");
+        let repo = SqliteSongRepository::new(db_path).unwrap();
+        (dir, repo)
+    }
+
+    #[test]
+    fn migrates_v5_to_progression_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
+                 INSERT INTO schema_version VALUES (5);
+                 CREATE TABLE achievements (id TEXT PRIMARY KEY);
+                 CREATE TABLE challenges (id TEXT PRIMARY KEY);",
+            )
+            .unwrap();
+        }
+        let repo = SqliteSongRepository::new(path).unwrap();
+        let c = repo.connection().unwrap();
+        let has = |t: &str| -> bool {
+            c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = ?1", [t], |r| r.get::<_, i64>(0)).unwrap() > 0
+        };
+        assert!(has("progress_state") && has("xp_events") && has("streak_days"));
+        assert!(has("challenge_state") && has("achievement_state") && has("weak_tag_snapshots") && has("song_first_play"));
+        assert!(!has("achievements") && !has("challenges"));
+        assert!(has("community_items"));
+        let v: i32 = c.query_row("SELECT version FROM schema_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, 7);
     }
 
     #[test]
     fn test_upsert_and_get_song() {
-        let repo = create_test_repo();
+        let (_dir, repo) = create_test_repo();
 
         let metadata = SongMetadata {
             name: "Test Song".to_string(),
@@ -946,7 +1065,7 @@ mod tests {
 
     #[test]
     fn test_remove_song() {
-        let repo = create_test_repo();
+        let (_dir, repo) = create_test_repo();
 
         let metadata = SongMetadata {
             name: "Test Song".to_string(),
@@ -968,8 +1087,29 @@ mod tests {
     }
 
     #[test]
+    fn find_song_id_by_path_matches_upserted_song() {
+        let (_dir, repo) = create_test_repo();
+        let metadata = SongMetadata {
+            name: "Test Song".to_string(),
+            duration_secs: 180,
+            track_count: 3,
+            note_count: 1000,
+            tempo_changes: 5,
+            genre: None,
+            labels: Vec::new(),
+        };
+        let path = Path::new("/test/path.mid");
+        let id = repo.upsert_song(&metadata, path).unwrap();
+        assert_eq!(repo.find_song_id_by_path(path).unwrap(), Some(id));
+        assert_eq!(
+            repo.find_song_id_by_path(Path::new("/test/other.mid")).unwrap(),
+            None
+        );
+    }
+
+    #[test]
     fn test_update_stats() {
-        let repo = create_test_repo();
+        let (_dir, repo) = create_test_repo();
 
         let metadata = SongMetadata {
             name: "Test Song".to_string(),
@@ -996,7 +1136,7 @@ mod tests {
 
     #[test]
     fn test_list_songs_with_sort() {
-        let repo = create_test_repo();
+        let (_dir, repo) = create_test_repo();
 
         let metadata1 = SongMetadata {
             name: "Alpha Song".to_string(),
@@ -1038,7 +1178,7 @@ mod tests {
 
     #[test]
     fn test_song_count() {
-        let repo = create_test_repo();
+        let (_dir, repo) = create_test_repo();
 
         assert_eq!(repo.song_count().unwrap(), 0);
 

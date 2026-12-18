@@ -124,6 +124,8 @@ pub struct PlyWaterfallRenderer {
     layout: Option<KeyboardLayout>,
     current_time: f32,
     initialized: bool,
+    /// Lessons: tracks drawn dimmed instead of the default channel-based dimming.
+    dimmed_tracks: Option<Vec<usize>>,
 }
 
 impl PlyWaterfallRenderer {
@@ -134,7 +136,12 @@ impl PlyWaterfallRenderer {
             layout: None,
             current_time: 0.0,
             initialized: false,
+            dimmed_tracks: None,
         }
+    }
+
+    pub fn set_dimmed_tracks(&mut self, tracks: Option<Vec<usize>>) {
+        self.dimmed_tracks = tracks;
     }
 
     pub fn initialize(
@@ -145,7 +152,7 @@ impl PlyWaterfallRenderer {
         config: &neothesia_core::config::Config,
         layout: &KeyboardLayout,
     ) {
-        log::info!(
+        log::debug!(
             "[WATERFALL INIT] Initializing with {} tracks, range={:?}",
             tracks.len(),
             layout.range
@@ -153,14 +160,14 @@ impl PlyWaterfallRenderer {
 
         self.notes = NoteList::new(tracks, hidden_tracks, track_channel_configs);
 
-        log::info!(
+        log::debug!(
             "[WATERFALL INIT] Loaded {} notes after filtering",
             self.notes.len()
         );
 
         // Log first few notes for debugging
         for (i, note) in self.notes.inner().iter().take(5).enumerate() {
-            log::info!(
+            log::debug!(
                 "[WATERFALL INIT] Note {}: midi={}, start={:?}, duration={:?}, channel={}, track={}",
                 i, note.note, note.start, note.duration, note.channel, note.track_id
             );
@@ -170,7 +177,7 @@ impl PlyWaterfallRenderer {
         self.layout = Some(layout.clone());
         self.initialized = true;
 
-        log::info!(
+        log::debug!(
             "[WATERFALL INIT] Initialized with animation_speed={}",
             self.config.animation_speed
         );
@@ -195,6 +202,11 @@ impl PlyWaterfallRenderer {
         self.config.animation_speed
     }
 
+    /// Change how fast the notes fall without rebuilding the waterfall.
+    pub fn set_animation_speed(&mut self, speed: f32) {
+        self.config.animation_speed = speed;
+    }
+
     pub fn is_initialized(&self) -> bool {
         self.initialized
     }
@@ -205,19 +217,79 @@ impl PlyWaterfallRenderer {
 
     /// Get notes that should be playing right now (current_time is between start and end)
     pub fn get_active_notes(&self) -> Vec<(u8, u8)> {
-        if !self.initialized {
-            return Vec::new();
-        }
+        self.get_active_notes_where(|_| true)
+    }
 
+    /// Like `get_active_notes`, limited to notes accepted by `keep`.
+    pub fn get_active_notes_where(&self, keep: impl Fn(&MidiNote) -> bool) -> Vec<(u8, u8)> {
+        self.active_where(keep)
+            .map(|note| (note.note, note.velocity))
+            .collect()
+    }
+
+    /// The notes due now as (pitch, start in microseconds), limited to notes accepted by `keep`.
+    /// The start tells two back-to-back notes on one key apart.
+    pub fn get_due_notes_where(&self, keep: impl Fn(&MidiNote) -> bool) -> Vec<(u8, u64)> {
+        self.active_where(keep)
+            .map(|note| (note.note, note.start.as_micros() as u64))
+            .collect()
+    }
+
+    fn active_where<'a>(
+        &'a self,
+        keep: impl Fn(&MidiNote) -> bool + 'a,
+    ) -> impl Iterator<Item = &'a MidiNote> + 'a {
+        let current_time = self.current_time;
+        let initialized = self.initialized;
         self.notes
             .inner()
             .iter()
-            .filter(|note| {
+            .filter(move |_| initialized)
+            .filter(move |note| keep(note))
+            .filter(move |note| {
                 let start = note.start.as_secs_f32();
                 let end = start + note.duration.as_secs_f32();
-                self.current_time >= start && self.current_time < end
+                current_time >= start && current_time < end
             })
-            .map(|note| (note.note, note.velocity))
+    }
+
+    /// Notes still sounding or starting before `until`, coloured like the waterfall bars
+    /// (theme colour by pitch class, dimmed for the non-right-hand channel).
+    pub fn lumi_notes(&self, from: f32, until: f32) -> Vec<crate::lumi_driver::UpcomingNote> {
+        self.lumi_notes_where(from, until, |_| true)
+    }
+
+    /// Like `lumi_notes`, keeping only notes for which `keep` is true (a lesson's active hand).
+    pub fn lumi_notes_where(
+        &self,
+        from: f32,
+        until: f32,
+        keep: impl Fn(&MidiNote) -> bool,
+    ) -> Vec<crate::lumi_driver::UpcomingNote> {
+        if !self.initialized || self.config.color_scheme.is_empty() {
+            return Vec::new();
+        }
+        self.notes
+            .inner()
+            .iter()
+            .filter(|n| n.channel != 9 && keep(n))
+            .filter_map(|n| {
+                let start = n.start.as_secs_f32();
+                let end = start + n.duration.as_secs_f32();
+                if end <= from || start >= until {
+                    return None;
+                }
+                let c = &self.config.color_scheme
+                    [(n.note % 12) as usize % self.config.color_scheme.len()];
+                let k = if n.channel == 0 { 1.0 } else { 0.5 };
+                let ch = |v: f32| (v * k).clamp(0.0, 255.0) as u8;
+                Some(crate::lumi_driver::UpcomingNote {
+                    note: n.note,
+                    start,
+                    end,
+                    colour: [ch(c.r), ch(c.g), ch(c.b)],
+                })
+            })
             .collect()
     }
 
@@ -244,7 +316,7 @@ impl PlyWaterfallRenderer {
             return;
         }
 
-        use macroquad::prelude::*;
+        use crate::gfx::prelude::*;
 
         let layout = match &self.layout {
             Some(l) => l,
@@ -284,7 +356,10 @@ impl PlyWaterfallRenderer {
                     continue;
                 }
 
-                let is_right_hand = note.channel == 0;
+                let is_right_hand = match &self.dimmed_tracks {
+                    Some(dimmed) => !dimmed.contains(&note.track_id),
+                    None => note.channel == 0,
+                };
                 let brightness = if is_right_hand { 1.0 } else { 0.5 };
                 let alpha: u8 = if is_right_hand { 255 } else { 180 };
 
@@ -308,7 +383,7 @@ impl PlyWaterfallRenderer {
         }
     }
     pub fn render_ply_fullscreen(&self) {
-        use macroquad::prelude::*;
+        use crate::gfx::prelude::*;
         let sw = vw();
         let sh = vh();
         self.render_ply(0.0, 0.0, sw, sh);
@@ -317,8 +392,8 @@ impl PlyWaterfallRenderer {
 
 struct RenderConfig {
     animation_speed: f32,
-    color_scheme: Vec<ply_engine::color::Color>,
-    background_color: ply_engine::color::Color,
+    color_scheme: Vec<Rgb255>,
+    background_color: Rgb255,
 }
 
 impl RenderConfig {
@@ -326,12 +401,12 @@ impl RenderConfig {
         Self {
             animation_speed: 1.0,
             color_scheme: vec![
-                ply_engine::color::Color::rgb(255.0, 0.0, 0.0),
-                ply_engine::color::Color::rgb(0.0, 0.0, 255.0),
-                ply_engine::color::Color::rgb(0.0, 255.0, 0.0),
-                ply_engine::color::Color::rgb(255.0, 255.0, 0.0),
+                Rgb255::rgb(255.0, 0.0, 0.0),
+                Rgb255::rgb(0.0, 0.0, 255.0),
+                Rgb255::rgb(0.0, 255.0, 0.0),
+                Rgb255::rgb(255.0, 255.0, 0.0),
             ],
-            background_color: ply_engine::color::Color::rgb(0.0, 0.0, 0.0),
+            background_color: Rgb255::rgb(0.0, 0.0, 0.0),
         }
     }
 
@@ -353,12 +428,30 @@ impl RenderConfig {
             animation_speed: config.animation_speed(),
             color_scheme: pressed_colors
                 .iter()
-                .map(|(r, g, b)| ply_engine::color::Color::u_rgba(*r, *g, *b, 255))
+                .map(|(r, g, b)| Rgb255::u_rgba(*r, *g, *b, 255))
                 .collect(),
             background_color: {
                 let bg = config.background_color();
-                ply_engine::color::Color::u_rgba(bg.0, bg.1, bg.2, 255)
+                Rgb255::u_rgba(bg.0, bg.1, bg.2, 255)
             },
         }
+    }
+}
+
+/// A colour with 0–255 channels, as the keyboard themes store them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rgb255 {
+    r: f32,
+    g: f32,
+    b: f32,
+}
+
+impl Rgb255 {
+    const fn rgb(r: f32, g: f32, b: f32) -> Self {
+        Self { r, g, b }
+    }
+
+    const fn u_rgba(r: u8, g: u8, b: u8, _a: u8) -> Self {
+        Self::rgb(r as f32, g as f32, b as f32)
     }
 }

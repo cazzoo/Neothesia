@@ -2,15 +2,13 @@ use crate::scene::ply_fonts;
 use crate::settings::interaction::SettingsInteraction;
 use crate::settings::page::SettingsPage;
 use crate::ui::components::{Dropdown, GlassPanel, SectionHeader, Slider, ToggleSwitch};
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::config::Config;
 use neothesia_core::design::{colors, effects, radius, sizes, spacing};
 
 pub struct MidiPage {
     scroll_offset: f32,
-    input_open: bool,
     output_open: bool,
-    pub input_devices: Vec<String>,
     pub output_devices: Vec<String>,
     pub pressure_history: Vec<f32>,
     pub active_pressure: f32,
@@ -20,9 +18,7 @@ impl MidiPage {
     pub fn new() -> Self {
         Self {
             scroll_offset: 0.0,
-            input_open: false,
             output_open: false,
-            input_devices: Vec::new(),
             output_devices: Vec::new(),
             pressure_history: vec![0.0; 128],
             active_pressure: 0.0,
@@ -30,7 +26,6 @@ impl MidiPage {
     }
 
     pub fn close_dropdowns(&mut self) {
-        self.input_open = false;
         self.output_open = false;
     }
 
@@ -84,29 +79,12 @@ impl MidiPage {
         let row_h = 56.0;
         let row_width = width - spacing::XL * 2.0;
 
-        let input = config.input().unwrap_or("None");
-        let input_devices = &self.input_devices;
-
-        let (input_interaction, input_height) = self.render_dropdown_with_list(
-            x + spacing::XL,
-            row_y,
-            row_width,
-            row_h,
-            "Input Device",
-            input,
-            input_devices,
-            mx,
-            my,
-            mouse_pressed,
-            self.input_open,
-        );
-
         let output = config.output().unwrap_or("None");
         let output_devices = &self.output_devices;
 
         let (output_interaction, _output_height) = self.render_dropdown_with_list(
             x + spacing::XL,
-            row_y + row_h + spacing::SM + input_height,
+            row_y,
             row_width,
             row_h,
             "Output Device",
@@ -119,15 +97,6 @@ impl MidiPage {
         );
 
         let mut interaction = SettingsInteraction::None;
-        if let Some(idx) = input_interaction {
-            if idx < input_devices.len() {
-                interaction = SettingsInteraction::InputDeviceSelected(input_devices[idx].clone());
-                self.input_open = false;
-            } else {
-                self.input_open = !self.input_open;
-                self.output_open = false;
-            }
-        }
         if let Some(idx) = output_interaction {
             if idx < output_devices.len() {
                 interaction =
@@ -135,7 +104,6 @@ impl MidiPage {
                 self.output_open = false;
             } else {
                 self.output_open = !self.output_open;
-                self.input_open = false;
             }
         }
 

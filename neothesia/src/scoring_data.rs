@@ -15,6 +15,8 @@ pub struct ScoreData {
     pub perfect_count: u32,
     pub good_count: u32,
     pub okay_count: u32,
+    /// Time played, timing, timeline and settings of the run.
+    pub summary: crate::scoring::run_summary::RunSummary,
 }
 
 impl Default for ScoreData {
@@ -34,6 +36,7 @@ impl Default for ScoreData {
             perfect_count: 0,
             good_count: 0,
             okay_count: 0,
+            summary: Default::default(),
         }
     }
 }

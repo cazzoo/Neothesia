@@ -5,7 +5,7 @@ use crate::ui::components::status_chip::ChipVariant;
 use crate::ui::components::{
     GlassPanel, SectionHeader, SettingCard, StatusChip, StorageIndicator, ThemeCard,
 };
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::config::Config;
 use neothesia_core::design::{colors, effects, radius, sizes, spacing, themes};
 
@@ -67,8 +67,11 @@ impl GeneralPage {
         let glow_str = if config.glow() { "On" } else { "Off" };
         let note_labels_str = if config.note_labels() { "On" } else { "Off" };
 
+        let enabled_inputs = config.known_devices().iter().filter(|d| d.enabled).count();
+        let inputs_str = format!("{enabled_inputs} enabled");
+
         let items: Vec<(&str, &str, &str)> = vec![
-            ("MIDI Input", config.input().unwrap_or("None"), "MIDI"),
+            ("MIDI Input", &inputs_str, "Devices"),
             ("MIDI Output", config.output().unwrap_or("None"), "MIDI"),
             ("Theme", config.piano_theme_name(), "Themes"),
             ("Audio Gain", &audio_gain_str, "Audio"),
@@ -132,6 +135,7 @@ impl GeneralPage {
         }
 
         let interaction = match clicked_redirect {
+            Some("Devices") => SettingsInteraction::OpenPopup("goto_devices".to_string()),
             Some("MIDI") => SettingsInteraction::OpenPopup("goto_midi".to_string()),
             Some("Audio") => SettingsInteraction::OpenPopup("goto_audio".to_string()),
             Some("Themes") => SettingsInteraction::OpenPopup("goto_themes".to_string()),

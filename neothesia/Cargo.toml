@@ -3,6 +3,7 @@ name = "neothesia"
 version = "0.4.0"
 authors = ["Poly <marynczak.bartlomiej@gmail.com>"]
 edition.workspace = true
+rust-version.workspace = true
 default-run = "neothesia"
 
 [features]
@@ -18,17 +19,22 @@ pollster.workspace = true
 log.workspace = true
 env_logger.workspace = true
 neothesia-core.workspace = true
-neothesia-image.workspace = true
 midi-file.workspace = true
+course-model.workspace = true
+community-proto.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+data-encoding = "2"
+sha2 = "0.10"
+midly.workspace = true
+ron.workspace = true
 midi-io.workspace = true
-ply-engine.workspace = true
+devices.workspace = true
+lumi.workspace = true
 futures-channel.workspace = true
 futures = "0.3"
-cosmic-text.workspace = true
 
 bytes.workspace = true
 lilt.workspace = true
-winit.workspace = true
 rfd.workspace = true
 
 cpal = { workspace = true, optional = true }
@@ -43,14 +49,22 @@ rusqlite = { version = "0.30", features = ["bundled"] }
 chrono = "0.4"
 dirs = "6.0"
 thiserror.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
-# Macroquad for PLY rendering (renamed from macroquad-ply to avoid duplicate symbols)
-macroquad = { package = "macroquad-ply", version = "0.4" }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wgpu", "x11", "wayland"] }
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
 
 [[bin]]
 name = "neothesia"
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 embed-resource.workspace = true
+
+[dev-dependencies]
+lumi = { workspace = true, features = ["sim"] }
+devices = { workspace = true, features = ["fake"] }
+tempfile = "3"
+community-server = { path = "../community-server" }
+tokio = { version = "1", features = ["rt-multi-thread", "net"] }
+axum = "0.8"

@@ -8,7 +8,7 @@
 //! - Keyboard input synchronization
 
 use crate::virtual_resolution::{vh, vw};
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::config::Config;
 use piano_layout::KeyboardLayout;
 use serde::{Deserialize, Serialize};
@@ -1401,9 +1401,58 @@ impl PianoKeyboardRenderer {
         }
     }
 
+    /// Outline the LUMI's 24 keys with a thin bracket; shows the pre-shift banner
+    /// (`shift`: +1/-1) and, in manual mode, an arrow at the range edge (`hint`)
+    /// pointing towards the next out-of-range note.
+    pub fn render_lumi_range(&self, range: Option<(u8, u8)>, shift: Option<i8>, hint: Option<i8>) {
+        let Some((lo, hi)) = range else { return };
+        let inside: Vec<&VisualKey> =
+            self.keys.iter().filter(|k| (lo..=hi).contains(&k.note)).collect();
+        let (Some(first), Some(last)) = (inside.first(), inside.last()) else { return };
+        let accent = Color::new(0.859, 0.565, 1.0, 1.0);
+        let x0 = first.x - 2.0;
+        let x1 = last.x + last.width + 2.0;
+        let y0 = first.y - 6.0;
+        let y1 = first.y + first.height + 2.0;
+        let t = 2.0;
+        // top bar and the two end brackets
+        draw_rectangle(x0, y0, x1 - x0, t, accent);
+        draw_rectangle(x0, y0, t, y1 - y0, accent);
+        draw_rectangle(x1 - t, y0, t, y1 - y0, accent);
+
+        if let Some(dir) = shift {
+            // ASCII labels.
+            let text = if dir > 0 { "LUMI octave UP" } else { "LUMI octave DOWN" };
+            let size = 22.0;
+            let w = measure_text(text, crate::scene::ply_fonts::body_font(), size as u16, 1.0).width;
+            let cx = (x0 + x1) / 2.0 - w / 2.0;
+            draw_rectangle(cx - 8.0, y0 - 34.0, w + 16.0, 28.0, Color::new(0.1, 0.1, 0.12, 0.85));
+            crate::scene::ply_fonts::draw_body(text, cx, y0 - 13.0, size, accent);
+        }
+        if let Some(dir) = hint {
+            let my = (y0 + y1) / 2.0;
+            let (bx, d) = if dir > 0 { (x1 + 4.0, 1.0) } else { (x0 - 4.0, -1.0) };
+            draw_triangle(
+                Vec2::new(bx, my - 10.0),
+                Vec2::new(bx, my + 10.0),
+                Vec2::new(bx + 16.0 * d, my),
+                accent,
+            );
+        }
+    }
+
     /// Get keyboard layout (for compatibility)
     pub fn layout(&self) -> &KeyboardLayout {
         &self.layout
+    }
+
+    /// Where a hit label for `note` goes: the key's centre x and the keyboard's top y, in
+    /// virtual coordinates. `None` for a note outside the keyboard's range.
+    pub fn key_anchor(&self, note: u8) -> Option<(f32, f32)> {
+        self.keys
+            .iter()
+            .find(|k| k.note == note)
+            .map(|k| (k.x + k.width / 2.0, self.position.1))
     }
 
     /// Get current position

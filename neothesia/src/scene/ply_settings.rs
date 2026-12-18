@@ -1,7 +1,7 @@
-use crate::{context_macroquad::MacroquadContext, settings::SettingsPage, NeothesiaEvent};
+use crate::{context::Context, settings::SettingsPage, NeothesiaEvent};
 use std::time::Duration;
 
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::design::{colors, spacing};
 
 use super::PlyScene;
@@ -14,16 +14,20 @@ pub struct PlySettingsScene {
     sidebar: Sidebar,
     settings_nav: crate::settings::SettingsNav,
     general_page: crate::settings::pages::GeneralPage,
+    devices_page: crate::settings::pages::DevicesPage,
     midi_page: crate::settings::pages::MidiPage,
     audio_page: crate::settings::pages::AudioPage,
+    piano_sound_page: crate::settings::pages::PianoSoundPage,
+    /// Result of a bank import running on a worker thread.
+    import_rx: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
     themes_page: crate::settings::pages::ThemesPage,
     folders_page: crate::settings::pages::FoldersPage,
+    community_page: crate::settings::pages::CommunityPage,
 }
 
 impl PlySettingsScene {
     pub fn new() -> Self {
-        let mut header = Header::new();
-        header.set_active_nav(NavItem::Settings);
+        let header = Header::for_page(NavItem::Settings);
 
         let mut sidebar = Sidebar::new();
         sidebar.set_active_section(SidebarSection::MidiLibrary);
@@ -34,14 +38,18 @@ impl PlySettingsScene {
             sidebar,
             settings_nav: crate::settings::SettingsNav::new(),
             general_page: crate::settings::pages::GeneralPage::new(),
+            devices_page: crate::settings::pages::DevicesPage::new(),
             midi_page: crate::settings::pages::MidiPage::new(),
             audio_page: crate::settings::pages::AudioPage::new(),
+            piano_sound_page: crate::settings::pages::PianoSoundPage::new(),
+            import_rx: None,
             themes_page: crate::settings::pages::ThemesPage::new(),
             folders_page: crate::settings::pages::FoldersPage::new(),
+            community_page: crate::settings::pages::CommunityPage::new(),
         }
     }
 
-    pub fn initialize(&mut self, ctx: &mut MacroquadContext) {
+    pub fn initialize(&mut self, ctx: &mut Context) {
         let folders = ctx.config.synth_config.soundfont_folders().to_vec();
         log::info!(
             "Initializing settings with {} soundfont folders",
@@ -51,7 +59,7 @@ impl PlySettingsScene {
 
     fn handle_settings_interaction(
         &mut self,
-        ctx: &mut MacroquadContext,
+        ctx: &mut Context,
         interaction: crate::settings::SettingsInteraction,
     ) {
         use crate::settings::SettingsInteraction;
@@ -71,40 +79,93 @@ impl PlySettingsScene {
             }
             SettingsInteraction::AddSoundFontFolder => {
                 self.pick_soundfont_folder(ctx);
-                self.audio_page.mark_needs_refresh();
+                self.piano_sound_page.mark_needs_refresh();
             }
             SettingsInteraction::RemoveSoundFontFolder(idx) => {
                 ctx.config.synth_config.remove_soundfont_folder(idx);
                 ctx.config.save();
-                self.audio_page.mark_needs_refresh();
+                self.piano_sound_page.mark_needs_refresh();
             }
-            SettingsInteraction::SoundFontSelected(idx) => {
-                log::info!("SoundFontSelected: index={}", idx);
-                ctx.config.synth_config.set_soundfont_index(Some(idx));
-                let sf_path = self.audio_page.get_soundfont_path(idx);
-                if let Some(path) = sf_path {
-                    log::info!("Switching to soundfont: {:?}", path);
-                    if !path.exists() {
-                        log::error!("SoundFont file does not exist: {:?}", path);
-                    } else if !ctx.output_manager.is_synth_output() {
-                        log::warn!("Cannot switch soundfont: not connected to synth output");
-                    } else {
-                        ctx.config
-                            .synth_config
-                            .set_soundfont_path(Some(path.clone()));
-                        match ctx.output_manager.switch_soundfont(&path) {
-                            Ok(()) => log::info!("Successfully switched soundfont"),
-                            Err(e) => log::error!("Failed to switch soundfont: {}", e),
-                        }
+            SettingsInteraction::PianoSoundSelect { path, bank, program } => {
+                ctx.config
+                    .set_bank_selection(neothesia_core::config::BankSelectionV1 {
+                        path,
+                        bank,
+                        program,
+                    });
+                ctx.config.save();
+                ctx.output_manager.sync_from_config(&ctx.config);
+            }
+            SettingsInteraction::PianoSoundTone(tone) => {
+                let path = self.ensure_selection(ctx);
+                if let Some(path) = path {
+                    ctx.config.set_tone_for(&path, tone);
+                    ctx.config.save();
+                    let tone = ctx.config.tone_for(&path);
+                    ctx.output_manager.apply_tone(&tone);
+                }
+            }
+            SettingsInteraction::PianoSoundShowAll(show) => {
+                ctx.config.set_show_all_instruments(show);
+                ctx.config.save();
+            }
+            SettingsInteraction::PianoSoundPreview { path, preset } => {
+                if ctx.output_manager.is_previewing() {
+                    ctx.output_manager.cancel_preview();
+                } else if ctx.resume_song.is_none() {
+                    ctx.output_manager.preview(path, preset);
+                }
+            }
+            SettingsInteraction::PianoSoundImport => self.start_import(),
+            SettingsInteraction::PianoSoundRemove(path) => {
+                let banks = crate::sound::bank::list_banks(
+                    None,
+                    &crate::sound::bank::imported_dir(),
+                    &[],
+                );
+                if let Some(entry) = banks.iter().find(|b| b.path == path) {
+                    if let Err(e) = crate::sound::bank::remove_bank(entry) {
+                        ctx.toast.show(format!("Could not remove: {e}"));
                     }
                 }
-                ctx.config.save();
+                self.piano_sound_page.mark_needs_refresh();
+                ctx.output_manager.sync_from_config(&ctx.config);
             }
-            SettingsInteraction::InputDeviceSelected(device) => {
-                log::info!("[SETTINGS] Input device selected: '{}'", device);
-                ctx.config.set_input(Some(&device));
+            SettingsInteraction::DeviceSettingsChanged(id, settings) => {
+                if id.0 == ::devices::MIC_ID
+                    && settings.enabled
+                    && ctx.config.mic_settings(&id.0).is_none()
+                {
+                    // First time: remember it and suggest headphones.
+                    ctx.config.set_mic_settings(&id.0, Default::default());
+                    ctx.toast
+                        .show("Tip: use headphones so the microphone only hears your piano".to_string());
+                }
+                ctx.midi_input
+                    .set_device_settings(&id, settings, &mut ctx.config);
+            }
+            SettingsInteraction::LumiSettingsChanged(id, settings) => {
+                ctx.config.set_lumi_settings(&id.0, settings);
                 ctx.config.save();
-                ctx.midi_input.connect_input(&device);
+                // Pushed to the LUMI by the main loop's next driver update.
+                ctx.lumi
+                    .set_config(&id, ctx.config.lumi_settings(&id.0).cloned());
+            }
+            SettingsInteraction::MicrophoneSettingsChanged(settings) => {
+                let enabled = ctx
+                    .midi_input
+                    .settings()
+                    .get(&::devices::DeviceId(::devices::MIC_ID.into()))
+                    .is_some_and(|s| s.enabled);
+                ctx.midi_input.set_microphone(enabled, settings, &mut ctx.config);
+            }
+            SettingsInteraction::MicrophoneSensitivityChanged(settings) => {
+                ctx.midi_input
+                    .set_microphone_sensitivity(settings, &mut ctx.config);
+            }
+            SettingsInteraction::MicrophoneSensitivityCommitted => ctx.config.save(),
+            SettingsInteraction::CalibrateMicrophone => {
+                self.pending_nav_event = Some(NeothesiaEvent::ShowMicCalibration);
             }
             SettingsInteraction::OutputDeviceSelected(device) => {
                 log::info!("Output device selected: {}", device);
@@ -167,41 +228,24 @@ impl PlySettingsScene {
                 ctx.config.set_pressure_sensitivity(val);
                 ctx.config.save();
             }
-            SettingsInteraction::PlayNote(key, vel) => {
-                use midi_file::midly::{num::u7, MidiMessage};
-                let message = MidiMessage::NoteOn {
-                    key: u7::new(key),
-                    vel: u7::new(vel),
-                };
-                ctx.output_manager
-                    .connection()
-                    .midi_event(0u8.into(), message);
-            }
-            SettingsInteraction::StopNote(key) => {
-                use midi_file::midly::{num::u7, MidiMessage};
-                let message = MidiMessage::NoteOff {
-                    key: u7::new(key),
-                    vel: u7::new(0),
-                };
-                ctx.output_manager
-                    .connection()
-                    .midi_event(0u8.into(), message);
-            }
             SettingsInteraction::SaveChanges => {
                 ctx.config.save();
             }
             SettingsInteraction::OpenPopup(popup_type) => match popup_type.as_str() {
-                "input" => {
-                    self.cycle_input_device(ctx);
-                }
                 "output" => {
                     self.cycle_output_device(ctx);
+                }
+                "goto_devices" => {
+                    self.settings_nav.current_tab = crate::settings::SettingsTab::Devices;
                 }
                 "goto_midi" => {
                     self.settings_nav.current_tab = crate::settings::SettingsTab::Midi;
                 }
                 "goto_audio" => {
                     self.settings_nav.current_tab = crate::settings::SettingsTab::Audio;
+                }
+                "goto_piano_sound" => {
+                    self.settings_nav.current_tab = crate::settings::SettingsTab::PianoSound;
                 }
                 "goto_themes" => {
                     self.settings_nav.current_tab = crate::settings::SettingsTab::Themes;
@@ -212,7 +256,7 @@ impl PlySettingsScene {
         }
     }
 
-    fn pick_song_directory(&mut self, ctx: &mut MacroquadContext) {
+    fn pick_song_directory(&mut self, ctx: &mut Context) {
         if let Some(folder) = rfd::FileDialog::new().pick_folder() {
             log::info!("Selected song directory: {:?}", folder);
             ctx.config.add_song_directory(folder);
@@ -220,7 +264,7 @@ impl PlySettingsScene {
         }
     }
 
-    fn pick_soundfont_folder(&mut self, ctx: &mut MacroquadContext) {
+    fn pick_soundfont_folder(&mut self, ctx: &mut Context) {
         if let Some(folder) = rfd::FileDialog::new().pick_folder() {
             log::info!("Selected soundfont folder: {:?}", folder);
             ctx.config.synth_config.add_soundfont_folder(folder);
@@ -228,27 +272,70 @@ impl PlySettingsScene {
         }
     }
 
-    fn cycle_input_device(&mut self, ctx: &mut MacroquadContext) {
-        let ports = ctx.midi_input.inputs();
-        if ports.is_empty() {
-            log::info!("No MIDI input devices available");
-            return;
+    /// Makes sure a bank is selected so tone edits have a bank to belong to.
+    fn ensure_selection(&mut self, ctx: &mut Context) -> Option<std::path::PathBuf> {
+        if let Some(sel) = ctx.config.bank_selection() {
+            return Some(sel.path.clone());
         }
-
-        let current = ctx.config.input().unwrap_or("");
-        let next = if let Some(idx) = ports.iter().position(|n| n == current) {
-            ports[(idx + 1) % ports.len()].clone()
-        } else {
-            ports[0].clone()
-        };
-
-        log::info!("Switching input device to: {}", next);
-        ctx.config.set_input(Some(&next));
-        ctx.config.save();
-        ctx.midi_input.connect_input(&next);
+        let path = crate::utils::resources::default_sf2()?;
+        ctx.config
+            .set_bank_selection(neothesia_core::config::BankSelectionV1 {
+                path: path.clone(),
+                bank: 0,
+                program: 0,
+            });
+        Some(path)
     }
 
-    fn cycle_output_device(&mut self, ctx: &mut MacroquadContext) {
+    /// Asks for a file, then copies it into the banks folder on a worker thread.
+    fn start_import(&mut self) {
+        let Some(src) = rfd::FileDialog::new()
+            .add_filter("Sound bank", &["sf2", "sf3", "SF2", "SF3"])
+            .pick_file()
+        else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.import_rx = Some(rx);
+        let spawned = std::thread::Builder::new()
+            .name("bank-import".into())
+            .spawn(move || {
+                let dir = crate::sound::bank::imported_dir();
+                tx.send(crate::sound::bank::import_bank(&src, &dir)).ok();
+            });
+        if spawned.is_err() {
+            self.import_rx = None;
+        }
+    }
+
+    fn poll_import(&mut self, ctx: &mut Context) {
+        let Some(rx) = &self.import_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(path)) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                ctx.toast.show(format!("Imported {name}"));
+                ctx.progress_event(crate::progress::events::ProgressEvent::Used {
+                    feature: crate::progress::events::Feature::ImportedBank,
+                    secs: 0.0,
+                });
+                self.piano_sound_page.mark_needs_refresh();
+                self.import_rx = None;
+            }
+            Ok(Err(e)) => {
+                ctx.toast.show(format!("Import failed: {e}"));
+                self.import_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.import_rx = None,
+        }
+    }
+
+    fn cycle_output_device(&mut self, ctx: &mut Context) {
         let outputs = ctx.output_manager.outputs();
         if outputs.is_empty() {
             log::info!("No MIDI output devices available");
@@ -275,7 +362,13 @@ impl PlySettingsScene {
 }
 
 impl PlyScene for PlySettingsScene {
-    fn update(&mut self, ctx: &mut MacroquadContext, _delta: Duration) -> Option<NeothesiaEvent> {
+    fn route(&self) -> Option<crate::nav::Route> {
+        Some(crate::nav::Route::Settings)
+    }
+
+    fn update(&mut self, ctx: &mut Context, _delta: Duration) -> Option<NeothesiaEvent> {
+        self.poll_import(ctx);
+
         if let Some(nav_event) = self.pending_nav_event.take() {
             return Some(nav_event);
         }
@@ -287,7 +380,7 @@ impl PlyScene for PlySettingsScene {
         None
     }
 
-    fn render(&mut self, ctx: &mut MacroquadContext) {
+    fn render(&mut self, ctx: &mut Context) {
         clear_background(Color::new(0.055, 0.055, 0.075, 1.0));
 
         let screen_w = vw();
@@ -314,8 +407,24 @@ impl PlyScene for PlySettingsScene {
                 mouse_pressed,
                 mouse_down,
             ),
+            crate::settings::SettingsTab::Devices => {
+                self.devices_page.devices = ctx.midi_input.devices();
+                self.devices_page.mic_status = ctx.midi_input.microphone_status();
+                self.devices_page.mic_level_db = ctx.midi_input.microphone_level_db();
+                self.devices_page.mic_inputs = ctx.midi_input.microphone_inputs();
+                self.devices_page.render(
+                    content_x,
+                    content_y,
+                    content_w,
+                    content_h,
+                    &ctx.config,
+                    mouse_x,
+                    mouse_y,
+                    mouse_pressed,
+                    mouse_down,
+                )
+            }
             crate::settings::SettingsTab::Midi => {
-                self.midi_page.input_devices = ctx.midi_input.inputs();
                 self.midi_page.output_devices = ctx
                     .output_manager
                     .outputs()
@@ -347,6 +456,28 @@ impl PlyScene for PlySettingsScene {
                 mouse_pressed,
                 mouse_down,
             ),
+            crate::settings::SettingsTab::PianoSound => {
+                #[cfg(feature = "synth")]
+                {
+                    self.piano_sound_page.status = ctx.output_manager.bank_status().clone();
+                    self.piano_sound_page.previewing = ctx.output_manager.is_previewing();
+                }
+                // Preview stays off while a song is playing or paused.
+                self.piano_sound_page.can_preview =
+                    ctx.resume_song.is_none() && ctx.output_manager.is_synth_output();
+                self.piano_sound_page.importing = self.import_rx.is_some();
+                self.piano_sound_page.render(
+                    content_x,
+                    content_y,
+                    content_w,
+                    content_h,
+                    &ctx.config,
+                    mouse_x,
+                    mouse_y,
+                    mouse_pressed,
+                    mouse_down,
+                )
+            }
             crate::settings::SettingsTab::Themes => self.themes_page.render(
                 content_x,
                 content_y,
@@ -369,6 +500,15 @@ impl PlyScene for PlySettingsScene {
                 mouse_pressed,
                 mouse_down,
             ),
+            crate::settings::SettingsTab::Community => {
+                for response in ctx.community.poll() {
+                    self.community_page.apply(&response);
+                }
+                let clicked = mouse_pressed && mouse_y > content_y;
+                self.community_page
+                    .render(ctx, content_x, content_y, (mouse_x, mouse_y, clicked));
+                crate::settings::SettingsInteraction::None
+            }
         };
 
         self.handle_settings_interaction(ctx, interaction);
@@ -382,32 +522,29 @@ impl PlyScene for PlySettingsScene {
                 crate::settings::SettingsTab::General => {
                     self.general_page.handle_scroll(mouse_wheel.1)
                 }
+                crate::settings::SettingsTab::Devices => {
+                    self.devices_page.handle_scroll(mouse_wheel.1)
+                }
                 crate::settings::SettingsTab::Midi => self.midi_page.handle_scroll(mouse_wheel.1),
                 crate::settings::SettingsTab::Audio => self.audio_page.handle_scroll(mouse_wheel.1),
+                crate::settings::SettingsTab::PianoSound => {
+                    self.piano_sound_page.handle_scroll(mouse_wheel.1)
+                }
                 crate::settings::SettingsTab::Themes => {
                     self.themes_page.handle_scroll(mouse_wheel.1)
                 }
                 crate::settings::SettingsTab::Folders => {
                     self.folders_page.handle_scroll(mouse_wheel.1)
                 }
+                crate::settings::SettingsTab::Community => {}
             }
         }
 
-        let header_nav = self.header.render(mouse_x, mouse_y, mouse_pressed);
-        if let Some(nav) = header_nav {
-            match nav {
-                NavItem::Back => {}
-                NavItem::Library => {
-                    self.pending_nav_event = Some(NeothesiaEvent::ShowSongLibrary(None));
-                }
-                NavItem::FreePlay => {
-                    self.pending_nav_event = Some(NeothesiaEvent::FreePlay(None));
-                }
-                NavItem::Practice => {
-                    self.pending_nav_event = Some(NeothesiaEvent::ResumeFromSettings);
-                }
-                NavItem::Settings => {}
-            }
+        match self.header.render(mouse_x, mouse_y, mouse_pressed) {
+            // Back resumes a song paused into Settings, like Escape.
+            Some(NavItem::Back) => self.pending_nav_event = Some(NeothesiaEvent::ResumeFromSettings),
+            Some(NavItem::Settings) | None => {}
+            Some(nav) => self.pending_nav_event = Some(nav.event(None)),
         }
 
         self.render_settings_sidebar(mouse_x, mouse_y, mouse_pressed);

@@ -1,25 +1,32 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![allow(clippy::collapsible_match, clippy::single_match)]
 
-mod midi_input_macroquad;
+mod device_routing;
+mod mic_filter;
+mod mic_calibration;
+mod midi_input;
 mod common;
-mod context_macroquad;
-mod icons;
-mod input_manager;
-mod input_stubs;
+mod context;
 mod output_manager;
+mod sound;
 mod scene;
 mod song;
 mod song_library;
 mod scoring_data;
 mod utils;
-mod lumi_controller;
+mod lumi_probe;
+mod lumi_driver;
 
+mod frame_stats;
+mod gfx;
+mod nav;
 mod virtual_resolution;
 mod render;
 mod scoring;
-mod achievements;
-mod challenges;
-mod learning;
+mod course;
+mod coach;
+mod community;
+mod progress;
 mod effects;
 mod settings;
 mod ui;
@@ -31,14 +38,17 @@ pub use common::HandSelection;
 pub use common::DifficultyLevel;
 pub use song::Song;
 
-// PLY Rendering (Macroquad) - DEFAULT
-mod main_macroquad;
-use main_macroquad::main as ply_main;
+// The app (egui)
+mod app;
+use app::main as app_main;
 
 // ============================================================================
 // PLY RENDERING ENTRY POINT (DEFAULT)
 // ============================================================================
 
 fn main() {
-    ply_main();
+    if std::env::args().any(|a| a == "--lumi-probe") {
+        std::process::exit(lumi_probe::run_probe());
+    }
+    app_main();
 }

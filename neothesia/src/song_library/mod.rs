@@ -1,17 +1,17 @@
+pub mod background_scan;
 pub mod database;
 pub mod models;
 pub mod parser;
+pub mod results;
 pub mod scanner;
 
 pub use database::{SongRepository, SqliteSongRepository, DatabaseError};
 pub use models::{SongEntry, SortPreference, FilterState, difficulty_label};
+pub use background_scan::BackgroundScan;
 pub use scanner::SongScanner;
 
 // Re-export commonly used types
 pub type SongLibraryDatabase = SqliteSongRepository;
-
-// Re-export Error for convenience
-pub use database::DatabaseError as Error;
 
 use std::path::PathBuf;
 

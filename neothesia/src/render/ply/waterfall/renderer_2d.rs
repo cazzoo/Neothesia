@@ -1,4 +1,4 @@
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use piano_layout::KeyboardLayout;
 
 use super::{NoteVisual, WaterfallConfig, WaterfallNote, WaterfallRenderer};

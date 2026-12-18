@@ -21,22 +21,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload ${{github.ref_name}} neothesia-ubuntu.zip
 
-  build_ubuntu_recorder:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - id: Build
-        uses: ./.github/actions/ubuntu-recorder
-      - name: ls
-        run: ls -l app.zip
-      - name: Rename
-        run: mv app.zip neothesia-cli-ubuntu.zip
-      - name: Release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CARGO_FLAGS: --features build-ffmpeg
-        run: gh release upload ${{github.ref_name}} neothesia-cli-ubuntu.zip
-
   build_windows:
     runs-on: windows-latest
     steps:
@@ -51,25 +35,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload ${{github.ref_name}} neothesia.exe
-
-  build_windows_recorder:
-    runs-on: windows-latest
-
-    env:
-      FFMPEG_DOWNLOAD_URL: https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-full-shared.7z
-      
-    steps:
-      - uses: actions/checkout@v4
-      - id: Build
-        uses: ./.github/actions/windows-recorder
-      - name: ls
-        run: ls -l target/release/neothesia-cli.exe
-      - name: Rename
-        run: Move-Item -Path target/release/neothesia-cli.exe -Destination neothesia-cli.exe
-      - name: Release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload ${{github.ref_name}} neothesia-cli.exe
 
   build_macos:
     runs-on: macos-latest
@@ -89,4 +54,3 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload ${{github.ref_name}} neothesia-macos.zip
-

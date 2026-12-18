@@ -1,7 +1,7 @@
 use super::glass_panel::GlassPanel;
 use crate::common::{DifficultyLevel, HandSelection, PlayMode};
 use crate::scene::ply_fonts;
-use macroquad::prelude::*;
+use crate::gfx::prelude::*;
 use neothesia_core::design::{colors, spacing};
 
 pub struct SessionConfig {

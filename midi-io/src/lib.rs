@@ -107,6 +107,69 @@ impl MidiInputManager {
     }
 }
 
+/// Raw-bytes input helpers (SysEx enabled, errors reported). Existing API above is unchanged.
+impl MidiInputManager {
+    /// Names of all currently visible input ports.
+    pub fn input_names(&self) -> Vec<String> {
+        self.inputs().into_iter().map(|p| p.0).collect()
+    }
+
+    /// Connect to the `occurrence`-th (0-based) port called `name` in the current listing;
+    /// all messages (including SysEx) go to `callback`.
+    pub fn connect_input_raw<F>(
+        name: &str,
+        occurrence: usize,
+        mut callback: F,
+    ) -> Result<MidiInputConnection, String>
+    where
+        F: FnMut(&[u8]) + Send + 'static,
+    {
+        let mut input = midir::MidiInput::new("MidiIo-in").map_err(|e| e.to_string())?;
+        input.ignore(midir::Ignore::None);
+        let port = input
+            .ports()
+            .into_iter()
+            .filter(|info| input.port_name(info).ok().as_deref() == Some(name))
+            .nth(occurrence)
+            .ok_or_else(|| format!("port not found: {name} (#{occurrence})"))?;
+        input
+            .connect(
+                &port,
+                "MidiIo-in-conn",
+                move |_, data, _| callback(data),
+                (),
+            )
+            .map(MidiInputConnection)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Raw output helpers addressed by position in the current listing.
+impl MidiOutputManager {
+    /// Names of all currently visible output ports, in listing order.
+    pub fn output_names(&self) -> Vec<String> {
+        self.output
+            .ports()
+            .iter()
+            .map(|p| self.output.port_name(p).unwrap_or_default())
+            .collect()
+    }
+
+    /// Connects to the `index`-th output port of a fresh listing.
+    pub fn connect_output_index(index: usize) -> Result<MidiOutputConnection, String> {
+        let output = midir::MidiOutput::new("MidiIo-out").map_err(|e| e.to_string())?;
+        let port = output
+            .ports()
+            .into_iter()
+            .nth(index)
+            .ok_or_else(|| format!("output port #{index} not found"))?;
+        output
+            .connect(&port, "MidiIo-out-conn")
+            .map(MidiOutputConnection)
+            .map_err(|e| e.to_string())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MidiOutputPort(String);
 

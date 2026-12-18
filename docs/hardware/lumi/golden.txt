@@ -1,0 +1,24 @@
+program_len 144  pixel_heap_offset 144  heap_total 192
+serial_request  f0 00 21 10 78 3f f7
+begin_api idx=0  f0 00 21 10 77 00 01 00 00 5a f7
+end_api idx=0  f0 00 21 10 77 00 01 02 00 60 f7
+ping idx=0  f0 00 21 10 77 00 01 03 00 63 f7
+request_topology idx=0  f0 00 21 10 77 00 01 01 00 5d f7
+begin_api idx=1  f0 00 21 10 77 01 01 00 00 5a f7
+end_api idx=1  f0 00 21 10 77 01 01 02 00 60 f7
+ping idx=1  f0 00 21 10 77 01 01 03 00 63 f7
+request_topology idx=1  f0 00 21 10 77 01 01 01 00 5d f7
+config_set idx=0 item=4(octave) value=-1  f0 00 21 10 77 00 10 40 60 7f 7f 7f 7f 03 23 f7
+config_set idx=0 item=4 value=2  f0 00 21 10 77 00 10 40 40 00 00 00 00 00 38 f7
+config_request_factory_sync idx=0  f0 00 21 10 77 00 10 02 44 f7
+config_request item=4 idx=0  f0 00 21 10 77 00 10 01 00 00 00 00 08 00 29 f7
+challenge program_event idx=0 nonce=12345  f0 00 21 10 77 00 03 44 0a 31 12 24 00 00 00 00 72 40 01 00 00 5a f7
+upload (fresh RemoteHeap 7200, no acks) packets_before_inflight_limit=2
+ upload_packet[0] len=200  f0 00 21 10 77 00 02 00 00 50 46 07 42 0c 60 01 3a 00 10 4c 00 12 4b 31 0b 01 6c 78 5b 28 02 38 21 75 51 05 30 43 64 36 48 64 03 6d 47 7f 42 07 3a 6c 6f 05 19 3c 70 68 01 17 08 60 05 21 6c 10 46 24 5a 39 60 32 01 04 31 43 10 0a 39 21 0c 05 6c 30 41 18 0e 58 61 05 41 04 34 43 03 36 59 21 03 31 24 30 43 05 02 09 68 06 05 6c 32 43 05 62 58 20 20 1b 1c 30 4b 0e 7e 0f 60 03 07 7e 73 41 0b 0a 0e 21 06 41 0c 30 4a 00 22 58 20 00 31 0c 70 43 44 16 4a 29 21 49 14 50 63 00 62 28 60 06 05 24 52 40 0e 03 58 21 32 1b 24 72 41 76 63 0f 63 01 1b 14 70 43 44 16 4a 29 21 0f 14 5d 73 05 0e 70 7f 01 78 03 1f f7
+ upload_packet[1] len=89  f0 00 21 10 77 00 02 01 00 6c 7f 7d 7c 7f 00 7e 1f 40 7f 07 70 7f 01 7c 3f 00 7f 0f 60 7f 03 78 7f 00 7e 1f 40 7f 07 70 7f 01 7c 3f 00 7f 0f 60 7f 03 78 7f 00 7e 1f 40 7f 07 70 7f 01 7c 3f 00 7f 0f 60 7f 03 78 7f 00 7e 1f 40 7f 07 70 7f 01 7c 3f 00 67 09 20 00 20 f7
+total_upload_packets_code_only_with_acks=2
+red rgb565 bytes 1f 00
+heap_write key0 red (diff from code-only confirmed state, pkt idx 5)  f0 00 21 10 77 00 02 05 00 0c 64 46 0f 01 57 f7
+heap_write key0 red pkt idx 0  f0 00 21 10 77 00 02 00 00 0c 64 46 0f 01 1a f7
+heap_write all24 red pkt idx 6  f0 00 21 10 77 00 02 06 00 0c 24 7e 08 60 0f 01 7c 11 40 1f 02 78 23 00 3f 04 70 47 00 7e 20 41 1f 02 78 23 00 3f 04 70 47 00 7e 08 60 0f 01 7c 11 40 1f 02 78 23 00 3f 04 70 47 00 7e 08 60 0f 01 7c 11 40 1f 02 78 43 00 0b f7
+sample device->host packetACK counter=5 ts=0x12345678 idx=0  f0 00 21 10 77 40 78 2c 51 11 21 50 00 4e f7

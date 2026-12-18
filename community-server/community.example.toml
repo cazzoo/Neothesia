@@ -1,0 +1,22 @@
+# Copy to community.toml. Every key is optional; these are the defaults.
+
+bind = "0.0.0.0:8080"
+data_dir = "data"
+# Shown to rights holders by the game (any text you choose, e.g. a web page or an address).
+# takedown_contact = "https://example.org/takedown"
+# Behind a reverse proxy, name the header that carries the client address.
+# Only a salted daily hash of it is used, and the salt is never written to disk.
+# real_ip_header = "x-forwarded-for"
+admin_keys = []
+
+[limits]
+max_midi_bytes = 2097152
+max_course_bytes = 262144
+max_title_chars = 80
+max_tags = 8
+max_tag_chars = 24
+uploads_per_key_per_day = 20
+requests_per_key_per_min = 60
+accounts_per_ip_per_day = 5
+reports_per_key_per_day = 20
+copyright_strikes_to_block = 3
