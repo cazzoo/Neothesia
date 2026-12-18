@@ -371,6 +371,7 @@ impl PlyPlayingScene {
             waiting_notes: waiting,
             modal: self.modal,
             fall_speed: self.fall_speed,
+            keyboard_top: self.piano_keyboard.position().1,
         }
     }
 

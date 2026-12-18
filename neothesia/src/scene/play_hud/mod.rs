@@ -5,6 +5,7 @@
 
 pub mod layout;
 pub mod logic;
+pub mod overlays;
 pub mod panels;
 pub mod popovers;
 pub mod timeline;
@@ -17,6 +18,7 @@ use crate::gfx::{KeyCode, is_key_pressed};
 use layout::hud_layout;
 use logic::{HudFade, Modal, Shortcut, seek_target, shortcut_for};
 use panels::{Control, action_for_click, control_at, render_top};
+use overlays::{pause_action_at, pause_layout};
 use popovers::{Popovers, pop_layout};
 use timeline::Timeline;
 use widgets::Pointer;
@@ -49,6 +51,8 @@ pub struct HudView<'a> {
     pub modal: Modal,
     /// The waterfall's fall speed (the config's unit).
     pub fall_speed: f32,
+    /// Top edge of the on-screen keyboard (0 when unknown).
+    pub keyboard_top: f32,
 }
 
 /// What the player asked for; the scene applies it.
@@ -110,6 +114,8 @@ pub struct Hud {
     hover: Option<(Control, f32)>,
     timeline: Timeline,
     popovers: Popovers,
+    /// Seconds since the HUD was created (drives the Wait cue's pulse).
+    clock: f32,
 }
 
 /// Hover time before a tooltip shows.
@@ -123,6 +129,7 @@ impl Hud {
     /// Read this frame's input and return what the player asked for.
     pub fn update(&mut self, dt: f32, view: &HudView) -> Vec<HudAction> {
         let mut actions = Vec::new();
+        self.clock += dt;
         let p = Pointer::now();
         let layout = hud_layout(vw(), vh());
 
@@ -149,6 +156,11 @@ impl Hud {
             {
                 actions.push(action);
             }
+        }
+
+        if view.modal == Modal::Pause && p.just_pressed {
+            let pause = pause_layout(vw(), vh());
+            actions.extend(pause_action_at(&pause, p.x, p.y));
         }
 
         // The pause card (drawn later) owns the clicks while it is up. With a popover open only
@@ -191,6 +203,12 @@ impl Hud {
         render_top(&layout, view, &p, self.fade.alpha(), tip);
         self.timeline.render(&layout.timeline_track, view, &p, self.fade.alpha());
         self.popovers.render(&layout, view, (vw(), vh()), &p);
+        let canvas = (vw(), vh());
+        overlays::render_countdown(view, canvas);
+        overlays::render_wait_chip(view, canvas, self.clock);
+        if view.modal == Modal::Pause {
+            overlays::render_pause(view, canvas, &p);
+        }
     }
 
     /// The player is dragging the timeline (the song holds still).
