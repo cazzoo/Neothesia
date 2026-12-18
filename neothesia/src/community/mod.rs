@@ -7,10 +7,11 @@ pub mod client;
 pub mod download;
 pub mod keystore;
 pub mod local;
+pub mod share;
 
 use client::{Client, ClientError};
 use community_proto::api::{
-    Account, ItemKind, ListPage, ListQuery, Report, ServerInfo,
+    Account, ItemKind, ItemSummary, ListPage, ListQuery, Report, ServerInfo, ShareMeta,
 };
 use community_proto::auth::Identity;
 use std::collections::HashMap;
@@ -44,6 +45,7 @@ pub enum Request {
     Forget,
     List { kind: ItemKind, query: ListQuery },
     Download { kind: ItemKind, id: String, version: u32 },
+    Share { item: share::ShareItem, meta: ShareMeta },
     Report(Report),
 }
 
@@ -59,6 +61,7 @@ pub enum Response {
     Forgotten,
     Listed { kind: ItemKind, page: ListPage, downloaded: HashMap<String, u32> },
     Downloaded { kind: ItemKind, id: String, version: u32 },
+    Shared(ItemSummary),
     Reported,
     Failed { op: Op, error: ClientError },
 }
@@ -202,6 +205,10 @@ impl Worker {
             Request::Download { kind, id, version } => match self.download(kind, &id, version) {
                 Ok(()) => Response::Downloaded { kind, id, version },
                 Err(error) => Response::Failed { op: Op::Download, error },
+            },
+            Request::Share { item, meta } => match share::run_share(&self.client, item, &meta) {
+                Ok(summary) => Response::Shared(summary),
+                Err(error) => Response::Failed { op: Op::Share, error },
             },
             Request::Report(r) => match self.client.report(&r) {
                 Ok(()) => Response::Reported,
