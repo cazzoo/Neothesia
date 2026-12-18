@@ -1,7 +1,7 @@
 //! Drawing and interaction helpers shared by the play-screen controls.
 
 use crate::gfx::{
-    self, BODY, Color, MouseButton, Vec2, draw_circle, draw_circle_lines, draw_line,
+    BODY, Color, MouseButton, Vec2, draw_circle, draw_circle_lines, draw_line,
     draw_rounded_rectangle, draw_rounded_rectangle_lines, draw_triangle, is_mouse_button_down,
     is_mouse_button_pressed, measure_text,
 };

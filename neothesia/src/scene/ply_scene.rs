@@ -113,9 +113,6 @@ pub struct PlyPlayingScene {
     looper_active: bool,
     looper_start: f32,
     looper_end: f32,
-    is_seeking: bool,
-    is_dragging_looper_start: bool,
-    is_dragging_looper_end: bool,
     wait_mode: bool,
     waiting_for_notes: std::collections::HashSet<u8>,
 
@@ -206,9 +203,6 @@ impl PlyPlayingScene {
             looper_active: false,
             looper_start: 0.0,
             looper_end: 0.0,
-            is_seeking: false,
-            is_dragging_looper_start: false,
-            is_dragging_looper_end: false,
             wait_mode: playback.wait_mode,
             waiting_for_notes: std::collections::HashSet::new(),
             song_length,
@@ -652,102 +646,6 @@ impl PlyPlayingScene {
         crate::scene::ply_fonts::draw_body("W", rx + 10.0, 20.0, 16.0, WHITE);
     }
 
-    fn render_progress_bar(&self, mx: f32, my: f32, mouse_down: bool) {
-        let sw = vw();
-        let bar_y = Self::TOP_BAR_H;
-        let bar_h = Self::PROGRESS_BAR_H;
-        let progress_w = sw * self.percentage();
-
-        // Background
-        draw_rectangle(0.0, bar_y, sw, bar_h, Color::from_rgba(30, 30, 35, 255));
-
-        // Played portion
-        draw_rectangle(
-            0.0,
-            bar_y,
-            progress_w,
-            bar_h,
-            Color::from_rgba(56, 145, 255, 255),
-        );
-
-        // Hover highlight
-        if my >= bar_y && my <= bar_y + bar_h && mx >= 0.0 && mx <= sw {
-            draw_rectangle(
-                mx - 1.0,
-                bar_y,
-                2.0,
-                bar_h,
-                Color::from_rgba(255, 255, 255, 100),
-            );
-        }
-
-        // Measure markers
-        let light = Color::from_rgba(255, 255, 255, 128);
-        let dark = Color::from_rgba(102, 102, 102, 255);
-        for m in self.song.file.measures.iter() {
-            let measure_pct = m.as_secs_f32() / self.song_length;
-            let mx_pos = measure_pct * sw;
-            let color = if mx_pos < progress_w { light } else { dark };
-            draw_rectangle(mx_pos, bar_y, 1.0, bar_h, color);
-        }
-
-        // Looper region
-        if self.looper_active && self.song_length > 0.0 {
-            let loop_start_x = (self.looper_start / self.song_length) * sw;
-            let loop_end_x = (self.looper_end / self.song_length) * sw;
-
-            // Looper region overlay
-            draw_rectangle(
-                loop_start_x,
-                bar_y - 5.0,
-                loop_end_x - loop_start_x,
-                bar_h + 10.0,
-                Color::from_rgba(255, 56, 187, 60),
-            );
-
-            // Looper handles
-            let handle_w = 5.0;
-            let handle_h = bar_h + 10.0;
-
-            let ls_hover = mx >= loop_start_x - 3.0
-                && mx <= loop_start_x + handle_w + 3.0
-                && my >= bar_y - 5.0
-                && my <= bar_y + bar_h + 5.0;
-            let ls_color = if ls_hover || self.is_dragging_looper_start {
-                WHITE
-            } else {
-                Color::from_rgba(255, 56, 187, 255)
-            };
-            draw_rectangle(loop_start_x, bar_y - 5.0, handle_w, handle_h, ls_color);
-
-            let le_hover = mx >= loop_end_x - 3.0
-                && mx <= loop_end_x + handle_w + 3.0
-                && my >= bar_y - 5.0
-                && my <= bar_y + bar_h + 5.0;
-            let le_color = if le_hover || self.is_dragging_looper_end {
-                WHITE
-            } else {
-                Color::from_rgba(255, 56, 187, 255)
-            };
-            draw_rectangle(loop_end_x, bar_y - 5.0, handle_w, handle_h, le_color);
-        }
-
-        // Playback cursor — thin white line
-        draw_rectangle(progress_w - 1.0, bar_y, 2.0, bar_h, WHITE);
-
-        // Time labels
-        let current = Self::format_time(self.playback_time.max(0.0));
-        let total = Self::format_time(self.song_length);
-        let time_text = format!("{} / {}", current, total);
-        draw_text(
-            &time_text,
-            10.0,
-            bar_y + bar_h - 8.0,
-            12.0,
-            Color::from_rgba(200, 200, 200, 255),
-        );
-    }
-
     fn speed_multiplier(&self) -> f32 {
         self.speed_multiplier
     }
@@ -918,192 +816,6 @@ impl PlyPlayingScene {
             good_count: result.good_count,
             okay_count: result.okay_count,
             summary: Default::default(),
-        }
-    }
-
-    /// Render vertical timeline progress bar on left side
-    fn render_vertical_timeline(&self, mx: f32, my: f32, mouse_down: bool) {
-        let screen_h = vh();
-        let center_y = screen_h / 2.0;
-
-        let timeline_x = 40.0;
-        let timeline_top = center_y - 200.0;
-        let timeline_bottom = center_y + 200.0;
-        let timeline_h = timeline_bottom - timeline_top;
-
-        let current_time = self.playback_time.max(0.0);
-        let remaining_time = (self.song_length - self.playback_time).max(0.0);
-
-        crate::scene::ply_fonts::draw_mono(
-            &Self::format_time(remaining_time),
-            timeline_x - 5.0,
-            timeline_top - 14.0,
-            10.0,
-            Self::COLOR_ON_SURFACE_VARIANT,
-        );
-
-        crate::scene::ply_fonts::draw_mono(
-            &Self::format_time(current_time),
-            timeline_x - 5.0,
-            timeline_bottom + 8.0,
-            10.0,
-            Self::COLOR_PRIMARY,
-        );
-
-        draw_rectangle(
-            timeline_x - 2.0,
-            timeline_top,
-            4.0,
-            timeline_h,
-            Self::COLOR_SURFACE_CONTAINER_HIGHEST,
-        );
-
-        if self.looper_active {
-            let loop_start_y =
-                timeline_bottom - (self.looper_start / self.song_length) * timeline_h;
-            let loop_end_y = timeline_bottom - (self.looper_end / self.song_length) * timeline_h;
-
-            draw_rectangle(
-                timeline_x - 4.0,
-                loop_end_y,
-                8.0,
-                loop_start_y - loop_end_y,
-                Color::new(0.373, 0.620, 1.0, 0.15),
-            );
-
-            let start_hover = (mx - timeline_x).abs() < 12.0 && (my - loop_start_y).abs() < 8.0;
-            let start_r = if start_hover { 7.0 } else { 5.0 };
-            draw_rectangle(
-                timeline_x - 12.0,
-                loop_start_y - 2.0,
-                24.0,
-                4.0,
-                Self::COLOR_SECONDARY,
-            );
-            draw_circle(timeline_x, loop_start_y, start_r, Self::COLOR_SECONDARY);
-
-            let end_hover = (mx - timeline_x).abs() < 12.0 && (my - loop_end_y).abs() < 8.0;
-            let end_r = if end_hover { 7.0 } else { 5.0 };
-            draw_rectangle(
-                timeline_x - 12.0,
-                loop_end_y - 2.0,
-                24.0,
-                4.0,
-                Self::COLOR_SECONDARY,
-            );
-            draw_circle(timeline_x, loop_end_y, end_r, Self::COLOR_SECONDARY);
-        }
-
-        let progress = self.percentage();
-        let fill_h = timeline_h * progress;
-        draw_rectangle(
-            timeline_x - 2.0,
-            timeline_bottom - fill_h,
-            4.0,
-            fill_h,
-            Self::COLOR_PRIMARY,
-        );
-
-        let thumb_y = timeline_bottom - fill_h;
-        draw_circle(timeline_x, thumb_y, 8.0, Self::COLOR_PRIMARY);
-        draw_circle(
-            timeline_x,
-            thumb_y,
-            12.0,
-            Color::new(0.859, 0.565, 1.0, 0.3),
-        );
-    }
-
-    fn handle_vertical_timeline_click(
-        &mut self,
-        mx: f32,
-        my: f32,
-        mouse_down: bool,
-        mouse_just_pressed: bool,
-    ) {
-        let screen_h = vh();
-        let center_y = screen_h / 2.0;
-        let timeline_x = 40.0;
-        let timeline_top = center_y - 200.0;
-        let timeline_bottom = center_y + 200.0;
-        let timeline_h = timeline_bottom - timeline_top;
-
-        if mx < timeline_x - 20.0 || mx > timeline_x + 20.0 {
-            if !mouse_down {
-                self.is_seeking = false;
-                self.is_dragging_looper_start = false;
-                self.is_dragging_looper_end = false;
-            }
-            return;
-        }
-
-        if my < timeline_top - 20.0 || my > timeline_bottom + 20.0 {
-            if !mouse_down {
-                self.is_seeking = false;
-                self.is_dragging_looper_start = false;
-                self.is_dragging_looper_end = false;
-            }
-            return;
-        }
-
-        let y_to_time = |y: f32| -> f32 {
-            let p = ((timeline_bottom - y) / timeline_h).clamp(0.0, 1.0);
-            p * self.song_length
-        };
-
-        if self.looper_active && mouse_just_pressed {
-            let loop_start_y =
-                timeline_bottom - (self.looper_start / self.song_length) * timeline_h;
-            let loop_end_y = timeline_bottom - (self.looper_end / self.song_length) * timeline_h;
-
-            if (my - loop_start_y).abs() < 10.0 {
-                self.is_dragging_looper_start = true;
-                self.is_seeking = false;
-                return;
-            }
-            if (my - loop_end_y).abs() < 10.0 {
-                self.is_dragging_looper_end = true;
-                self.is_seeking = false;
-                return;
-            }
-        }
-
-        if self.is_dragging_looper_start && mouse_down {
-            let new_start = y_to_time(my);
-            if new_start > self.looper_end {
-                self.looper_start = self.looper_end;
-            } else {
-                self.looper_start = new_start;
-            }
-            return;
-        }
-
-        if self.is_dragging_looper_end && mouse_down {
-            let new_end = y_to_time(my);
-            if new_end < self.looper_start {
-                self.looper_end = self.looper_start;
-            } else {
-                self.looper_end = new_end;
-            }
-            return;
-        }
-
-        if mouse_just_pressed {
-            self.is_seeking = true;
-        }
-
-        if self.is_seeking && mouse_down {
-            let p = ((timeline_bottom - my) / timeline_h).clamp(0.0, 1.0);
-            self.set_percentage(p);
-            if let Some(waterfall) = &mut self.waterfall {
-                waterfall.update(self.playback_time);
-            }
-        }
-
-        if !mouse_down {
-            self.is_seeking = false;
-            self.is_dragging_looper_start = false;
-            self.is_dragging_looper_end = false;
         }
     }
 
@@ -1279,74 +991,6 @@ impl PlyPlayingScene {
         None
     }
 
-    fn handle_progress_bar_click(
-        &mut self,
-        mx: f32,
-        my: f32,
-        mouse_down: bool,
-        mouse_just_pressed: bool,
-    ) {
-        let sw = vw();
-        let bar_y = Self::TOP_BAR_H;
-        let bar_h = Self::PROGRESS_BAR_H;
-
-        if !mouse_down {
-            self.is_seeking = false;
-            self.is_dragging_looper_start = false;
-            self.is_dragging_looper_end = false;
-            return;
-        }
-
-        // Check looper handle dragging
-        if self.looper_active && self.song_length > 0.0 {
-            let loop_start_x = (self.looper_start / self.song_length) * sw;
-            let loop_end_x = (self.looper_end / self.song_length) * sw;
-
-            if self.is_dragging_looper_start {
-                let p = (mx / sw).clamp(0.0, 1.0);
-                let new_time = p * self.song_length;
-                if new_time < self.looper_end - 0.5 {
-                    self.looper_start = new_time;
-                }
-                return;
-            }
-
-            if self.is_dragging_looper_end {
-                let p = (mx / sw).clamp(0.0, 1.0);
-                let new_time = p * self.song_length;
-                if new_time > self.looper_start + 0.5 {
-                    self.looper_end = new_time;
-                }
-                return;
-            }
-
-            // Start dragging on mouse press near handles
-            if mouse_just_pressed {
-                if (loop_start_x - mx).abs() < 10.0 {
-                    self.is_dragging_looper_start = true;
-                    return;
-                }
-                if (loop_end_x - mx).abs() < 10.0 {
-                    self.is_dragging_looper_end = true;
-                    return;
-                }
-            }
-        }
-
-        // Regular seek
-        if my >= bar_y && my <= bar_y + bar_h {
-            if mouse_just_pressed {
-                self.is_seeking = true;
-            }
-            if self.is_seeking {
-                let p = (mx / sw).clamp(0.0, 1.0);
-                self.set_percentage(p);
-                if let Some(waterfall) = &mut self.waterfall {
-                    waterfall.update(self.playback_time);
-                }
-            }
-        }
-    }
 }
 
 impl PlyPlayingScene {
@@ -1356,14 +1000,12 @@ impl PlyPlayingScene {
         let dt = delta.as_secs_f32();
         let (mouse_x, mouse_y) = vmouse();
         let mouse_down = is_mouse_button_down(MouseButton::Left);
-        let mouse_just_pressed = is_mouse_button_pressed(MouseButton::Left);
 
         if self.waterfall.is_none() {
             self.initialize_waterfall(ctx);
         }
 
         // ── Keyboard shortcuts and HUD actions ──
-        let rung_locked = self.lesson.is_some();
         let mut hud = std::mem::take(&mut self.hud);
         let actions = hud.update(dt, &self.hud_view());
         self.hud = hud;
@@ -1373,18 +1015,13 @@ impl PlyPlayingScene {
             }
         }
 
-        // ── Vertical timeline seek interaction ──
-        if !rung_locked && (mouse_just_pressed || mouse_down) {
-            self.handle_vertical_timeline_click(mouse_x, mouse_y, mouse_down, mouse_just_pressed);
-        }
-
         // ── Playback advancement ──
         self.lumi_excuse_range = if ctx.lumi_excuse { ctx.lumi.range() } else { None };
         let excuse_range = self.lumi_excuse_range;
         let excused_range = move |n: u8| excuse_range.is_some_and(|(lo, hi)| n < lo || n > hi);
         // Notes that became out of range after a shift no longer block wait mode.
         self.waiting_for_notes.retain(|n| !excused_range(*n));
-        if !self.paused && !self.is_seeking {
+        if !self.paused && !self.hud.is_scrubbing() {
             let speed = self.speed_multiplier;
 
             // Wait mode: don't advance if we're waiting for notes
@@ -1429,7 +1066,7 @@ impl PlyPlayingScene {
             waterfall.update(self.playback_time);
 
             // Waterfall audio and learn mode
-            if !self.paused && !self.is_seeking {
+            if !self.paused && !self.hud.is_scrubbing() {
                 // In a lesson the game plays only the hand the player is not playing.
                 let active_notes = match lesson_auto_notes {
                     Some(auto) => auto,
@@ -1677,9 +1314,6 @@ impl PlyScene for PlyPlayingScene {
     fn render(&mut self, _ctx: &mut Context) {
         clear_background(Self::COLOR_BACKGROUND);
 
-        let (mx, my) = vmouse();
-        let mouse_down = is_mouse_button_down(MouseButton::Left);
-
         if let Some(waterfall) = &mut self.waterfall {
             let sw = vw();
             let sh = vh();
@@ -1690,7 +1324,6 @@ impl PlyScene for PlyPlayingScene {
         self.piano_keyboard.render_lumi_range(range, shift, hint);
 
         self.render_timing_feedback();
-        self.render_vertical_timeline(mx, my, mouse_down);
         let view = self.hud_view();
         self.hud.render(&view);
     }

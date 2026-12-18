@@ -6,6 +6,7 @@
 pub mod layout;
 pub mod logic;
 pub mod panels;
+pub mod timeline;
 pub mod widgets;
 
 use std::time::Duration;
@@ -15,6 +16,7 @@ use crate::gfx::{KeyCode, is_key_pressed};
 use layout::hud_layout;
 use logic::{HudFade, Modal, Shortcut, seek_target, shortcut_for};
 use panels::{Control, action_for_click, control_at, render_top};
+use timeline::Timeline;
 use widgets::Pointer;
 
 use crate::virtual_resolution::{vh, vw};
@@ -101,6 +103,7 @@ pub struct Hud {
     last_pointer: Option<(f32, f32)>,
     /// The control under the pointer and for how long (tooltips show after a short hover).
     hover: Option<(Control, f32)>,
+    timeline: Timeline,
 }
 
 /// Hover time before a tooltip shows.
@@ -155,6 +158,8 @@ impl Hud {
                 }
             }
         }
+
+        self.timeline.update(&layout.timeline_track, view, &p, &mut actions);
         actions
     }
 
@@ -165,12 +170,14 @@ impl Hud {
             .hover
             .filter(|(_, t)| *t >= TOOLTIP_DELAY_SECS)
             .map(|(c, _)| c);
-        render_top(&layout, view, &Pointer::now(), self.fade.alpha(), tip);
+        let p = Pointer::now();
+        render_top(&layout, view, &p, self.fade.alpha(), tip);
+        self.timeline.render(&layout.timeline_track, view, &p, self.fade.alpha());
     }
 
     /// The player is dragging the timeline (the song holds still).
     pub fn is_scrubbing(&self) -> bool {
-        false
+        self.timeline.is_scrubbing()
     }
 }
 
