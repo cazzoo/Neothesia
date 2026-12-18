@@ -175,3 +175,10 @@ re-exports it so existing imports keep working. MIDI validation on the server us
 
 Exact page layout within the existing visual style, pagination size, crate versions, database
 schema details, how the worker thread is pooled, test doubles for the HTTP layer.
+
+## Server address (user decision, 2026-12-18)
+
+The address is not a setting. `--community-local` uses `http://localhost:8080` (development);
+otherwise the address built in at compile time from `SONICTHESIA_COMMUNITY_URL`; a build without
+it shows "Community isn't available in this build". Settings → Community shows only the account
+(and a line when the local server is used).

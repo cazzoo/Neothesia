@@ -6,6 +6,7 @@ pub mod client;
 pub mod download;
 pub mod keystore;
 pub mod local;
+pub mod server_url;
 pub mod share;
 
 use client::{Client, ClientError};
@@ -31,8 +32,6 @@ pub enum Op {
 }
 
 pub enum Request {
-    /// Use this server address from now on.
-    SetServer(String),
     Info,
     /// Look the account of the key on this computer up (if there is a key).
     LoadAccount,
@@ -49,8 +48,6 @@ pub enum Request {
 }
 
 pub enum Response {
-    /// The server address was applied.
-    Configured,
     Info(ServerInfo),
     /// The account of this computer; the recovery code is set only right after creating it.
     Account { account: Account, recovery_code: Option<String> },
@@ -78,14 +75,14 @@ pub struct CommunityState {
 
 impl CommunityState {
     /// `base` is the game's config folder (`None`: nothing is stored on disk).
-    pub fn new(server: Option<String>, db_path: PathBuf, base: Option<PathBuf>) -> CommunityState {
+    pub fn new(server: Option<&str>, db_path: PathBuf, base: Option<PathBuf>) -> CommunityState {
         let (tx, req_rx) = channel::<Request>();
         let (resp_tx, rx) = channel::<Response>();
         let pending = Arc::new(AtomicUsize::new(0));
         let worker_pending = pending.clone();
         let identity = base.as_ref().and_then(|b| keystore::load_at(&keystore::key_path_in(b)));
         let has_key = identity.is_some();
-        let client = Client::new(server.unwrap_or_default(), identity);
+        let client = Client::new(server.unwrap_or_default().to_string(), identity);
         let spawned = std::thread::Builder::new().name("community".into()).spawn(move || {
             let mut worker = Worker { client, db_path, base };
             while let Ok(req) = req_rx.recv() {
@@ -147,11 +144,6 @@ struct Worker {
 impl Worker {
     fn handle(&mut self, req: Request) -> Response {
         match req {
-            Request::SetServer(url) => {
-                let id = self.client.identity().map(keystore::duplicate);
-                self.client = Client::new(url, id);
-                Response::Configured
-            }
             Request::Info => match self.client.info() {
                 Ok(i) => Response::Info(i),
                 Err(error) => Response::Failed { op: Op::Info, error },

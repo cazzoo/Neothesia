@@ -26,6 +26,8 @@ pub struct Model {
     pub piano_theme: PianoThemeConfig,
     #[serde(default)]
     pub sound: Option<SoundConfigV1>,
+    /// No longer used (the server address is built into the game); kept so config files
+    /// written by earlier builds still load.
     #[serde(default)]
     pub community_server: Option<String>,
 }

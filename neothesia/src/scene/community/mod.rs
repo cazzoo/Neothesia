@@ -15,7 +15,8 @@ use crate::gfx::prelude::*;
 use crate::scene::courses::ui;
 use crate::scene::ply_fonts;
 use crate::scene::ply_scene::PlyScene;
-use crate::ui::components::{Header, NavItem, TextField};
+use crate::community::server_url::{UNAVAILABLE, server_url};
+use crate::ui::components::{Header, NavItem};
 use crate::virtual_resolution::vmouse;
 use community_proto::api::{ApiErrorCode, ItemSummary, Report, ReportReason};
 use list::{ListAction, ListState};
@@ -80,7 +81,6 @@ pub struct CommunityScene {
     header: Header,
     screen: Screen,
     list: ListState,
-    server_field: TextField,
     nickname: NicknameForm,
     share: Option<ShareForm>,
     /// Where to go once the account check (or creation) is done.
@@ -96,7 +96,6 @@ impl CommunityScene {
             header: Header::for_page(NavItem::Community),
             screen: Screen::Browse,
             list: ListState::new(),
-            server_field: TextField::new(200, "https://community.example.org"),
             nickname: NicknameForm::new(),
             share: None,
             next: None,
@@ -104,7 +103,7 @@ impl CommunityScene {
             error: None,
             pending: None,
         };
-        if ctx.config.community_server().is_some() {
+        if server_url().is_some() {
             ctx.community.submit(Request::Info);
             ctx.community.submit(scene.list.request());
         }
@@ -152,7 +151,7 @@ impl CommunityScene {
 
     fn apply(&mut self, ctx: &mut Context, response: Response) {
         match response {
-            Response::Configured | Response::Info(_) | Response::Forgotten | Response::AccountRemoved => {}
+            Response::Info(_) | Response::Forgotten | Response::AccountRemoved => {}
             Response::Account { recovery_code, .. } => {
                 self.nickname.error = None;
                 if let Some(code) = recovery_code {
@@ -402,18 +401,8 @@ impl CommunityScene {
 
     fn render_browse(&mut self, ctx: &mut Context, left: f32, input: (f32, f32, bool)) {
         ui::title("Community", left, 80.0 + T);
-        if ctx.config.community_server().is_none() {
-            ui::body("No community server set", left, 150.0 + T, 22.0);
-            let entered = self.server_field.render(left, 180.0 + T, 640.0, 48.0, input);
-            let saved = ui::button("Save", left + 660.0, 180.0 + T, 140.0, 48.0, true, input);
-            if (entered || saved) && !self.server_field.text.trim().is_empty() {
-                let url = self.server_field.text.trim().to_string();
-                ctx.config.set_community_server(Some(url.clone()));
-                ctx.config.save();
-                ctx.community.submit(Request::SetServer(url));
-                ctx.community.submit(Request::Info);
-                ctx.community.submit(self.list.request());
-            }
+        if server_url().is_none() {
+            ui::body(UNAVAILABLE, left, 150.0 + T, 22.0);
             return;
         }
         let busy = ctx.community.busy();

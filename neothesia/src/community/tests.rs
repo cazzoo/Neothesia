@@ -73,7 +73,7 @@ fn worker_downloads_song_and_course_with_its_songs() {
     let base = tempfile::tempdir().unwrap();
     let db = base.path().join("lib.db");
     rusqlite::Connection::open(&db).unwrap().execute_batch(super::local::SCHEMA).unwrap();
-    let mut st = CommunityState::new(Some(srv.url.clone()), db.clone(), Some(base.path().to_path_buf()));
+    let mut st = CommunityState::new(Some(srv.url.as_str()), db.clone(), Some(base.path().to_path_buf()));
     st.submit(Request::Download { kind: ItemKind::Course, id: "alice/c1".into(), version: 1 });
     let mut got = Vec::new();
     let t = Instant::now();

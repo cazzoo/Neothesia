@@ -1,15 +1,15 @@
-//! Settings > Community: server address and this computer's account.
+//! Settings > Community: this computer's account (the server is built into the game).
 
 use crate::community::{Request, Response, keystore};
 use crate::context::Context;
 use crate::scene::community::user_message;
 use crate::scene::courses::ui;
 use crate::scene::ply_fonts;
+use crate::community::server_url::{UNAVAILABLE, is_local, server_url};
 use crate::ui::components::TextField;
 use neothesia_core::design::colors;
 
 pub struct CommunityPage {
-    server: TextField,
     restore: TextField,
     /// The recovery code while it is shown.
     code: Option<String>,
@@ -21,7 +21,6 @@ pub struct CommunityPage {
 impl CommunityPage {
     pub fn new() -> Self {
         Self {
-            server: TextField::new(200, "https://community.example.org"),
             restore: TextField::new(60, "Recovery code"),
             code: None,
             confirm_delete: false,
@@ -54,9 +53,7 @@ impl CommunityPage {
     pub fn render(&mut self, ctx: &mut Context, x: f32, y: f32, mouse: (f32, f32, bool)) {
         if !self.started {
             self.started = true;
-            self.server = TextField::new(200, "https://community.example.org")
-                .with_text(ctx.config.community_server().unwrap_or(""));
-            if ctx.config.community_server().is_some() && ctx.community.has_key && ctx.community.account.is_none() {
+            if server_url().is_some() && ctx.community.has_key && ctx.community.account.is_none() {
                 ctx.community.submit(Request::LoadAccount);
             }
         }
@@ -65,17 +62,17 @@ impl CommunityPage {
         ply_fonts::draw_headline("Community", left, top, 24.0, ui::rgb(colors::ON_SURFACE));
         top += 40.0;
 
-        ui::body("Server address", left, top, 16.0);
-        let entered = self.server.render(left, top + 12.0, 560.0, 44.0, mouse);
-        if ui::button("Save", left + 580.0, top + 12.0, 120.0, 44.0, true, mouse) || entered {
-            let url = self.server.text.trim().to_string();
-            ctx.config.set_community_server((!url.is_empty()).then(|| url.clone()));
-            ctx.config.save();
-            ctx.community.submit(Request::SetServer(url));
-            ctx.community.submit(Request::Info);
-            self.message = Some("Server address saved".to_string());
+        match server_url() {
+            None => {
+                ui::body(UNAVAILABLE, left, top, 18.0);
+                return;
+            }
+            Some(url) if is_local() => {
+                ui::body(&format!("Local development server: {url}"), left, top, 16.0);
+                top += 40.0;
+            }
+            Some(_) => {}
         }
-        top += 90.0;
 
         let nick = match &ctx.community.account {
             Some(a) => a.nickname.clone(),

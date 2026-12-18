@@ -68,3 +68,13 @@ their uploads.
 
 Everything is under `/v1`. Writes are signed (headers `X-Key`, `X-Time`, `X-Sig`; see the
 `community-proto` crate). Errors are `{ "code": ..., "message": ... }`.
+
+## Pointing the game at a server
+
+The game has no address setting.
+
+- Development: start this server, then run the game with `--community-local`
+  (`cargo run --release -- --community-local`); it uses `http://localhost:8080`.
+- Release: build the game with the address built in:
+  `SONICTHESIA_COMMUNITY_URL=https://community.example.org cargo build --release`.
+  A build without it has no community features.

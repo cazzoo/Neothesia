@@ -515,15 +515,6 @@ impl Config {
         self.playback.lumi_brightness = brightness;
     }
 
-    /// Address of the community server, if the player set one.
-    pub fn community_server(&self) -> Option<&str> {
-        self.community_server.as_deref()
-    }
-
-    pub fn set_community_server(&mut self, url: Option<String>) {
-        self.community_server = url.filter(|u| !u.trim().is_empty());
-    }
-
     pub fn song_directories(&self) -> Vec<PathBuf> {
         self.song_library.song_directories().clone()
     }

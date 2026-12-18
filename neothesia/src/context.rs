@@ -142,14 +142,13 @@ impl Context {
             }
         }
 
-        let config_server = config.community_server().map(str::to_owned);
         let mut ctx = Self {
             window_state,
             output_manager,
             ply_input_handler,
             config,
             community: crate::community::CommunityState::new(
-                config_server,
+                crate::community::server_url::server_url(),
                 song_library_db.path().to_path_buf(),
                 crate::community::download::base_dir(),
             ),
