@@ -276,6 +276,9 @@ impl Worker {
         let bytes = self.client.download(kind, id)?;
         match kind {
             ItemKind::Song => {
+                if community_proto::ids::song_id(&bytes) != id {
+                    return Err(bad("the server sent a different file than asked for".into()));
+                }
                 let path = download::install_song_in(&songs, &bytes).map_err(|e| bad(e.to_string()))?;
                 self.mark(kind, id, version, &path);
             }
@@ -287,6 +290,9 @@ impl Worker {
                         continue;
                     }
                     let midi = self.client.download(ItemKind::Song, &song)?;
+                    if community_proto::ids::song_id(&midi) != song {
+                        return Err(bad("the server sent a different file than asked for".into()));
+                    }
                     let path = download::install_song_in(&songs, &midi).map_err(|e| bad(e.to_string()))?;
                     self.mark(ItemKind::Song, &song, 1, &path);
                 }

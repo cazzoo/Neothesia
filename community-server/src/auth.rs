@@ -35,7 +35,8 @@ pub fn client_ip_hash(state: &AppState, parts: &Parts) -> String {
     if let Some(name) = &state.config.real_ip_header
         && let Some(v) = header(parts, name)
     {
-        ip = v.split(',').next().unwrap_or("").trim().to_string();
+        // The rightmost entry is the one the trusted proxy appended; earlier ones are client-chosen.
+        ip = v.rsplit(',').next().unwrap_or("").trim().to_string();
     }
     state.limiter().ip_hash(&ip, state.now())
 }
@@ -47,7 +48,7 @@ impl FromRequest<AppState> for Signed {
         let (parts, body) = req.into_parts();
         let bad = || ApiFail::new(ApiErrorCode::BadSignature, "missing or invalid signature");
         let key = header(&parts, "x-key").ok_or_else(bad)?.to_ascii_lowercase();
-        let sig = header(&parts, "x-sig").ok_or_else(bad)?.to_string();
+        let sig = header(&parts, "x-sig").ok_or_else(bad)?.to_ascii_lowercase();
         let time: i64 = header(&parts, "x-time").and_then(|t| t.parse().ok()).ok_or_else(bad)?;
 
         let now = state.now();

@@ -14,6 +14,8 @@ pub struct Limiter {
     per_key: HashMap<String, VecDeque<i64>>,
     /// Accounts created per (day, ip hash).
     accounts: HashMap<(i64, String), u32>,
+    /// Reports per (day, key).
+    reports: HashMap<(i64, String), u32>,
     /// Uploads per (day, key).
     uploads: HashMap<(i64, String), u32>,
 }
@@ -27,6 +29,7 @@ impl Limiter {
             rand::rngs::OsRng.fill_bytes(&mut self.salt);
             self.accounts.retain(|(d, _), _| *d == day);
             self.uploads.retain(|(d, _), _| *d == day);
+            self.reports.retain(|(d, _), _| *d == day);
         }
         let mut h = Sha256::new();
         h.update(self.salt);
@@ -50,9 +53,19 @@ impl Limiter {
         true
     }
 
-    /// Count an account creation for this ip hash; false when over `max` today.
-    pub fn allow_account(&mut self, ip_hash: &str, now: i64, max: u32) -> bool {
-        let n = self.accounts.entry((now.div_euclid(DAY), ip_hash.to_string())).or_default();
+    /// True while this ip hash may still create an account today (does not count).
+    pub fn account_allowed(&self, ip_hash: &str, now: i64, max: u32) -> bool {
+        self.accounts.get(&(now.div_euclid(DAY), ip_hash.to_string())).copied().unwrap_or(0) < max
+    }
+
+    /// Count one successful account creation for this ip hash.
+    pub fn count_account(&mut self, ip_hash: &str, now: i64) {
+        *self.accounts.entry((now.div_euclid(DAY), ip_hash.to_string())).or_default() += 1;
+    }
+
+    /// Count a report; false when this key is over `max` today.
+    pub fn allow_report(&mut self, key: &str, now: i64, max: u32) -> bool {
+        let n = self.reports.entry((now.div_euclid(DAY), key.to_string())).or_default();
         if *n >= max {
             return false;
         }

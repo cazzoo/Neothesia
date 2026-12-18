@@ -23,13 +23,19 @@ pub fn save_at(path: &Path, id: &Identity) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, id.recovery_code())?;
+    // Created owner-only from the start, so the key is never briefly world-readable.
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        opts.mode(0o600);
+        // An older file may already exist with looser permissions.
+        if path.exists() {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        }
     }
-    Ok(())
+    io::Write::write_all(&mut opts.open(path)?, id.recovery_code().as_bytes())
 }
 
 pub fn forget_at(path: &Path) -> io::Result<()> {

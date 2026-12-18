@@ -38,7 +38,7 @@ pub async fn create(State(state): State<AppState>, s: Signed) -> ApiResult<Json<
         }
         return Ok(Json(to_account(&a)));
     }
-    if !state.limiter().allow_account(&s.ip, now, max_accounts) {
+    if !state.limiter().account_allowed(&s.ip, now, max_accounts) {
         return Err(ApiFail::new(ApiErrorCode::RateLimited, "too many accounts created today"));
     }
     state.with_db(|c| {
@@ -62,6 +62,8 @@ pub async fn create(State(state): State<AppState>, s: Signed) -> ApiResult<Json<
         tx.commit()?;
         Ok(())
     })?;
+    // Only a created account counts against the per-IP quota.
+    state.limiter().count_account(&s.ip, now);
     Ok(Json(Account { nickname: nick, public_key: s.key }))
 }
 
@@ -88,7 +90,7 @@ pub async fn delete_me(State(state): State<AppState>, s: Signed) -> ApiResult<Js
         if n == 0 {
             return Err(ApiFail::not_found());
         }
-        tx.execute("UPDATE items SET hidden = 1 WHERE uploader_key = ?1", params![s.key])?;
+        // Items vanish with the account (the VISIBLE filter checks `deleted_at`); no flag needed.
         tx.commit()?;
         Ok(())
     })?;

@@ -88,8 +88,12 @@ pub fn verify_request(
         .map_err(bad)?
         .try_into()
         .map_err(|_| ApiErrorCode::BadSignature)?;
+    // Exactly 128 lower-case hex chars: one spelling per signature (the replay cache keys on it).
+    if sig_hex.len() != 128 || !sig_hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(ApiErrorCode::BadSignature);
+    }
     let sig: [u8; 64] = HEXLOWER
-        .decode(sig_hex.to_ascii_lowercase().as_bytes())
+        .decode(sig_hex.as_bytes())
         .map_err(bad)?
         .try_into()
         .map_err(|_| ApiErrorCode::BadSignature)?;

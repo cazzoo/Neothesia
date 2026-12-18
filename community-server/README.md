@@ -21,7 +21,11 @@ docker run -p 8080:8080 -v community-data:/data community-server
 ```
 
 Put it behind a reverse proxy that terminates TLS, and set `real_ip_header` so account and
-download limits see the player and not the proxy.
+download limits see the player and not the proxy. Set it only when a proxy you control is in front:
+with `x-forwarded-for` the server uses the rightmost entry, the one your proxy appended (proxies
+add the peer address to whatever the client sent, so earlier entries are client-chosen). With two
+chained proxies, use a header the last proxy overwrites, such as `x-real-ip`. Without a proxy,
+leave it unset: otherwise any client can choose its own address.
 
 ## Configuration
 
@@ -34,7 +38,11 @@ A TOML file (`--config`, default `community.toml`; a missing file means defaults
 
 `[limits]` holds the size and rate limits (MIDI 2 MB, course 256 KB, 20 uploads per key per day,
 60 signed requests per key per minute, 5 accounts per address per day, 3 copyright takedowns
-block uploads).
+block uploads, 20 reports per account per day). Only a created account counts against the
+per-address account limit, so mistyped or taken nicknames do not use it up. Reports (and uploads)
+need an existing, non-banned account. The download counter counts each address once per day. The
+upload and account counters and the replay cache are in memory and reset on restart. A generated
+lesson may expand to at most 4000 notes.
 
 ## Admin commands
 

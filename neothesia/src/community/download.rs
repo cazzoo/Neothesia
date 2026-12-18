@@ -1,6 +1,6 @@
 //! Installing downloaded songs and courses into the player's folders.
 
-use community_proto::ids::{local_course_prefix, song_id, validate_nickname};
+use community_proto::ids::{local_course_prefix, song_id, validate_course_id, validate_nickname};
 use std::path::{Path, PathBuf};
 
 /// `<config dir>/neothesia`.
@@ -37,6 +37,10 @@ pub fn localize_course(nick: &str, ron_text: &str) -> Result<(String, String), S
     let nick = validate_nickname(nick).map_err(|_| "bad uploader name".to_string())?;
     let mut course = course_model::parse_course(ron_text)?;
     let original = course.id.clone();
+    // The server is untrusted: the id ends up in a file name.
+    if !validate_course_id(&original) {
+        return Err("bad course id".into());
+    }
     let prefix = local_course_prefix(&nick, &original);
     course.id = prefix.clone();
     for unit in &mut course.units {
@@ -47,13 +51,17 @@ pub fn localize_course(nick: &str, ron_text: &str) -> Result<(String, String), S
     }
     let text = ron::ser::to_string_pretty(&course, ron::ser::PrettyConfig::default())
         .map_err(|e| e.to_string())?;
-    Ok((format!("{nick}__{original}.ron"), text))
+    // `@` is in neither part, so two different (nick, id) pairs never share a file name.
+    Ok((format!("{nick}@{original}.ron"), text))
 }
 
 pub fn install_course_in(dir: &Path, nick: &str, ron_text: &str) -> Result<PathBuf, String> {
     let (name, text) = localize_course(nick, ron_text)?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let path = dir.join(name);
+    if path.parent() != Some(dir) {
+        return Err("bad course file name".into());
+    }
     std::fs::write(&path, text).map_err(|e| e.to_string())?;
     Ok(path)
 }
@@ -112,7 +120,24 @@ Course(
         let theirs = courses.iter().find(|c| c.id == "community.bob.c1").unwrap();
         assert_eq!(theirs.units[0].id, "community.bob.c1.u1");
         assert_eq!(theirs.units[0].lessons[0].id, "community.bob.c1.l1");
-        assert!(dir.path().join("bob__c1.ron").is_file());
+        assert!(dir.path().join("bob@c1.ron").is_file());
+    }
+
+    #[test]
+    fn hostile_course_ids_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        for bad in ["../../settings", "x/../y", "x\\..\\y", "..", ".", ".hid", "a b"] {
+            let text = COURSE.replacen("id: \"c1\"", &format!("id: \"{bad}\""), 1);
+            assert!(install_course_in(dir.path(), "bob", &text).is_err(), "{bad}");
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn colliding_looking_pairs_get_distinct_files() {
+        let a = localize_course("abc", &COURSE.replacen("\"c1\"", "\"x__y\"", 1)).unwrap().0;
+        let b = localize_course("abc__x", &COURSE.replacen("\"c1\"", "\"y\"", 1)).unwrap().0;
+        assert_ne!(a, b);
     }
 
     #[test]

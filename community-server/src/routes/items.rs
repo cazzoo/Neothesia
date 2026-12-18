@@ -19,7 +19,16 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 pub const PAGE_SIZE: u32 = 20;
 
-const VISIBLE: &str = "i.hidden = 0 AND i.taken_down_at IS NULL AND a.deleted_at IS NULL";
+/// Live items only. A course is live only while every song it references is live too; this is
+/// computed per query, so un-hiding a song brings its courses back.
+const VISIBLE: &str = "i.hidden = 0 AND i.owner_deleted = 0 AND i.taken_down_at IS NULL \
+     AND a.deleted_at IS NULL \
+     AND NOT EXISTS (SELECT 1 FROM course_songs cs \
+         JOIN items s ON s.kind = 'song' AND s.id = cs.song_id \
+         JOIN accounts sa ON sa.public_key = s.uploader_key \
+         WHERE i.kind = 'course' AND cs.course_id = i.id \
+           AND (s.hidden = 1 OR s.owner_deleted = 1 OR s.taken_down_at IS NOT NULL \
+                OR sa.deleted_at IS NOT NULL))";
 const SUMMARY_COLS: &str = "i.kind, i.id, i.title, i.subtitle, i.difficulty, i.tags_json, \
      a.nickname, i.downloads, i.uploaded_at, i.version";
 
@@ -121,10 +130,8 @@ pub async fn get_course(
 }
 
 async fn download(state: &AppState, parts: &Parts, kind: ItemKind, id: &str) -> ApiResult<Response> {
-    let who = match parts.headers.get("x-key").and_then(|v| v.to_str().ok()) {
-        Some(k) => k.to_ascii_lowercase(),
-        None => client_ip_hash(state, parts),
-    };
+    // Dedupe by salted IP hash only: a client-chosen key would let anyone inflate the counter.
+    let who = client_ip_hash(state, parts);
     let day = state.now().div_euclid(DAY);
     let sha = state.with_db(|c| {
         find_visible(c, kind, id)?;
@@ -133,6 +140,7 @@ async fn download(state: &AppState, parts: &Parts, kind: ItemKind, id: &str) -> 
             params![kind_str(kind), id],
             |r| r.get(0),
         )?;
+        c.execute("DELETE FROM download_marks WHERE day < ?1", params![day - 1])?;
         let fresh = c.execute(
             "INSERT OR IGNORE INTO download_marks(kind, item_id, who, day) VALUES (?1, ?2, ?3, ?4)",
             params![kind_str(kind), id, who, day],
@@ -226,16 +234,23 @@ async fn share(state: AppState, kind: ItemKind, s: Signed) -> ApiResult<Response
     }
     validate::check_meta(&meta, kind, limits)?;
     // 3 + 4. size and parse
-    let (sha, item_id, song_ids) = match kind {
-        ItemKind::Song => {
-            validate::check_midi(&bytes, limits)?;
+    // Parsing is CPU work: keep it off the async workers.
+    let (limits_owned, bytes) = (limits.clone(), bytes);
+    let (checked, bytes) = tokio::task::spawn_blocking(move || {
+        let r = match kind {
+            ItemKind::Song => validate::check_midi(&bytes, &limits_owned).map(|_| None),
+            ItemKind::Course => validate::check_course(&bytes, &limits_owned).map(Some),
+        };
+        (r, bytes)
+    })
+    .await
+    .map_err(|_| ApiFail::new(ApiErrorCode::Unknown, "internal error"))?;
+    let (sha, item_id, song_ids) = match checked? {
+        None => {
             let sha = song_id(&bytes);
             (sha.clone(), sha, Vec::new())
         }
-        ItemKind::Course => {
-            let cf = validate::check_course(&bytes, limits)?;
-            (song_id(&bytes), course_server_id(&acct.nickname, &cf.course.id), cf.song_ids)
-        }
+        Some(cf) => (song_id(&bytes), course_server_id(&acct.nickname, &cf.course.id), cf.song_ids),
     };
     let tags_json = serde_json::to_string(&meta.tags).unwrap_or_else(|_| "[]".into());
     let key = s.key.clone();
@@ -244,11 +259,14 @@ async fn share(state: AppState, kind: ItemKind, s: Signed) -> ApiResult<Response
 
     let (summary, created) = state.with_db(|c| {
         let tx = c.unchecked_transaction()?;
-        // Songs referenced by a course must exist and not be taken down.
+        // Songs referenced by a course must exist and be live (downloadable).
         for sid in &song_ids {
-            let row: Option<Option<i64>> = tx
+            let live: Option<bool> = tx
                 .query_row(
-                    "SELECT taken_down_at FROM items WHERE kind = 'song' AND id = ?1",
+                    "SELECT s.taken_down_at IS NULL AND s.hidden = 0 AND s.owner_deleted = 0
+                            AND a.deleted_at IS NULL
+                     FROM items s JOIN accounts a ON a.public_key = s.uploader_key
+                     WHERE s.kind = 'song' AND s.id = ?1",
                     params![sid],
                     |r| r.get(0),
                 )
@@ -258,15 +276,21 @@ async fn share(state: AppState, kind: ItemKind, s: Signed) -> ApiResult<Response
                 params![sid],
                 |r| r.get(0),
             )?;
-            match row {
-                None if !struck => {
+            if struck {
+                return Err(ApiFail::new(
+                    ApiErrorCode::Struck,
+                    format!("song {sid} was removed after a takedown"),
+                ));
+            }
+            match live {
+                Some(true) => {}
+                None => {
                     return Err(ApiFail::new(ApiErrorCode::NotFound, format!("song {sid} is not shared")));
                 }
-                Some(None) if !struck => {}
-                _ => {
+                Some(false) => {
                     return Err(ApiFail::new(
-                        ApiErrorCode::Struck,
-                        format!("song {sid} was removed after a takedown"),
+                        ApiErrorCode::NotFound,
+                        format!("song {sid} is no longer available"),
                     ));
                 }
             }
@@ -280,37 +304,57 @@ async fn share(state: AppState, kind: ItemKind, s: Signed) -> ApiResult<Response
         if struck {
             return Err(ApiFail::new(ApiErrorCode::Struck, "this file was removed after a takedown"));
         }
-        let existing: Option<(String, Option<i64>, i64, String)> = tx
+        // (uploader, taken down, version, sha, moderator-hidden, owner-deleted, uploader deleted)
+        type Existing = (String, Option<i64>, i64, String, bool, bool, bool);
+        let existing: Option<Existing> = tx
             .query_row(
-                "SELECT uploader_key, taken_down_at, version, file_sha FROM items
-                 WHERE kind = ?1 AND id = ?2",
+                "SELECT i.uploader_key, i.taken_down_at, i.version, i.file_sha, i.hidden,
+                        i.owner_deleted, a.deleted_at IS NOT NULL
+                 FROM items i LEFT JOIN accounts a ON a.public_key = i.uploader_key
+                 WHERE i.kind = ?1 AND i.id = ?2",
                 params![kind_str(kind), item_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+                },
             )
             .optional()?;
         let mut old_sha = None;
         let created = match (&existing, kind) {
-            // 6. same MIDI already present
-            (Some(_), ItemKind::Song) => {
-                let ex = tx
-                    .query_row(
-                        &format!(
-                            "SELECT {SUMMARY_COLS} FROM items i JOIN accounts a ON a.public_key = i.uploader_key
-                             WHERE i.kind = 'song' AND i.id = ?1"
-                        ),
-                        params![item_id],
-                        summary,
-                    )?;
+            (Some((_, Some(_), ..)), ItemKind::Song) => {
+                return Err(ApiFail::new(ApiErrorCode::Struck, "this file was removed after a takedown"));
+            }
+            // Moderator-hidden: refuse, but reveal nothing about the item.
+            (Some((_, _, _, _, true, ..)), ItemKind::Song) => {
+                return Err(ApiFail::new(ApiErrorCode::AlreadyShared, "this file is already shared"));
+            }
+            // 6. same MIDI already live
+            (Some((_, _, _, _, _, false, false)), ItemKind::Song) => {
+                let ex = tx.query_row(
+                    &format!(
+                        "SELECT {SUMMARY_COLS} FROM items i JOIN accounts a ON a.public_key = i.uploader_key
+                         WHERE i.kind = 'song' AND i.id = ?1"
+                    ),
+                    params![item_id],
+                    summary,
+                )?;
                 return Err(ApiFail::already_shared(ex));
             }
+            // Held only by a deleted item: the row is reassigned to this uploader.
+            (Some((_, _, _, prev, ..)), ItemKind::Song) => {
+                old_sha = Some(prev.clone());
+                false
+            }
             // 7. course owned by someone else
-            (Some((owner, _, _, _)), ItemKind::Course) if *owner != key => {
+            (Some((owner, ..)), ItemKind::Course) if *owner != key => {
                 return Err(ApiFail::new(ApiErrorCode::NotOwner, "this course id belongs to another account"));
             }
-            (Some((_, Some(_), _, _)), _) => {
+            (Some((_, Some(_), ..)), _) => {
                 return Err(ApiFail::new(ApiErrorCode::Struck, "this course was taken down"));
             }
-            (Some((_, _, _, prev)), _) => {
+            (Some((_, _, _, _, true, ..)), _) => {
+                return Err(ApiFail::new(ApiErrorCode::Struck, "this course was hidden by a moderator"));
+            }
+            (Some((_, _, _, prev, ..)), _) => {
                 old_sha = Some(prev.clone());
                 false
             }
@@ -333,11 +377,12 @@ async fn share(state: AppState, kind: ItemKind, s: Signed) -> ApiResult<Response
         } else {
             tx.execute(
                 "UPDATE items SET title = ?3, subtitle = ?4, difficulty = ?5, tags_json = ?6,
-                    file_sha = ?7, version = version + 1, uploaded_at = ?8, rights_confirmed_at = ?8
+                    file_sha = ?7, version = version + 1, uploaded_at = ?8, rights_confirmed_at = ?8,
+                    uploader_key = ?9, owner_deleted = 0
                  WHERE kind = ?1 AND id = ?2",
                 params![
                     kind_str(kind), item_id, meta.title.trim(), meta.subtitle, meta.difficulty,
-                    tags_json, sha, now
+                    tags_json, sha, now, key
                 ],
             )?;
         }
@@ -395,7 +440,7 @@ fn owner_delete(state: &AppState, key: &str, kind: ItemKind, id: &str) -> ApiRes
             Some(o) if o != key => Err(ApiFail::new(ApiErrorCode::NotOwner, "not your item")),
             Some(_) => {
                 c.execute(
-                    "UPDATE items SET hidden = 1 WHERE kind = ?1 AND id = ?2",
+                    "UPDATE items SET owner_deleted = 1 WHERE kind = ?1 AND id = ?2",
                     params![kind_str(kind), id],
                 )?;
                 Ok(Json(()))

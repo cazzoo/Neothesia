@@ -18,4 +18,5 @@ max_tag_chars = 24
 uploads_per_key_per_day = 20
 requests_per_key_per_min = 60
 accounts_per_ip_per_day = 5
+reports_per_key_per_day = 20
 copyright_strikes_to_block = 3

@@ -21,6 +21,13 @@ pub fn validate_nickname(s: &str) -> Result<String, ApiErrorCode> {
     }
 }
 
+/// A course's own id: `[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}` (so never `.`, `..` or a dotfile).
+pub fn validate_course_id(s: &str) -> bool {
+    let mut it = s.chars();
+    let first_ok = it.next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    first_ok && s.len() <= 64 && it.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
 /// Server-side id of a course: `<nickname>/<course id>`.
 pub fn course_server_id(nick: &str, course_id: &str) -> String {
     format!("{nick}/{course_id}")
@@ -50,6 +57,19 @@ mod tests {
         assert_eq!(validate_nickname("a b c"), Err(ApiErrorCode::NicknameInvalid));
         assert_eq!(validate_nickname(&"a".repeat(21)), Err(ApiErrorCode::NicknameInvalid));
         assert!(validate_nickname(&"a".repeat(20)).is_ok());
+    }
+
+    #[test]
+    fn course_id_rules() {
+        assert!(validate_course_id("scales-1.v2"));
+        assert!(!validate_course_id(""));
+        assert!(!validate_course_id("."));
+        assert!(!validate_course_id(".."));
+        assert!(!validate_course_id(".hidden"));
+        assert!(!validate_course_id("a/b"));
+        assert!(!validate_course_id("a\\b"));
+        assert!(!validate_course_id(&"a".repeat(65)));
+        assert!(validate_course_id(&"a".repeat(64)));
     }
 
     #[test]

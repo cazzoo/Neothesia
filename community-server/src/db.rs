@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS accounts(
     banned INTEGER NOT NULL DEFAULT 0,
     upload_blocked INTEGER NOT NULL DEFAULT 0
 );
+-- hidden = moderator hide (reversible); owner_deleted = the uploader removed it.
 CREATE TABLE IF NOT EXISTS items(
     kind TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -25,6 +26,7 @@ CREATE TABLE IF NOT EXISTS items(
     uploaded_at INTEGER NOT NULL,
     rights_confirmed_at INTEGER NOT NULL,
     hidden INTEGER NOT NULL DEFAULT 0,
+    owner_deleted INTEGER NOT NULL DEFAULT 0,
     taken_down_at INTEGER,
     takedown_reason TEXT,
     takedown_note TEXT,
@@ -67,7 +69,10 @@ pub fn open(path: &std::path::Path) -> rusqlite::Result<Connection> {
 
 /// Idempotent schema creation.
 pub fn init(c: &Connection) -> rusqlite::Result<()> {
-    c.execute_batch(SCHEMA)
+    c.execute_batch(SCHEMA)?;
+    // Databases from before `owner_deleted` existed; the error is "duplicate column" on new ones.
+    let _ = c.execute("ALTER TABLE items ADD COLUMN owner_deleted INTEGER NOT NULL DEFAULT 0", []);
+    Ok(())
 }
 
 #[derive(Debug, Clone)]

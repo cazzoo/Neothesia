@@ -58,11 +58,10 @@ pub fn check_course(bytes: &[u8], l: &Limits) -> ApiResult<CourseFile> {
     }
     let text = std::str::from_utf8(bytes).map_err(|_| invalid("course is not UTF-8 text"))?;
     let course = course_model::parse_course(text).map_err(|e| invalid(format!("invalid course: {e}")))?;
-    let ok_id = !course.id.is_empty()
-        && course.id.len() <= 64
-        && course.id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
-    if !ok_id {
-        return Err(invalid("course id must be 1-64 characters of letters, digits, _ - or ."));
+    if !community_proto::ids::validate_course_id(&course.id) {
+        return Err(invalid(
+            "course id must be 1-64 characters of letters, digits, _ - or . and not start with a dot",
+        ));
     }
     let mut song_ids: Vec<String> = Vec::new();
     for lesson in course.lessons() {

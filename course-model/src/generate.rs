@@ -14,6 +14,17 @@ fn degree_pitch(tonic: i32, n: i32) -> i32 {
     tonic + 12 * n.div_euclid(7) + MAJOR[n.rem_euclid(7) as usize]
 }
 
+/// Most notes one generated lesson may expand to; larger lessons are refused before generating.
+pub const MAX_GENERATED_NOTES: usize = 4000;
+
+fn check_count(n: usize) -> Result<(), String> {
+    if n > MAX_GENERATED_NOTES {
+        Err(format!("lesson would generate {n} notes; the limit is {MAX_GENERATED_NOTES}"))
+    } else {
+        Ok(())
+    }
+}
+
 fn push(
     out: &mut Vec<LessonNote>,
     hand: Hand,
@@ -48,6 +59,7 @@ pub fn scale(tonic: &str, octaves: u8, hands: Hands, value: u8) -> Result<Vec<Le
     let tonic = parse_pitch(tonic)? as i32;
     let len = value_beats(&value.to_string())?;
     let top = 7 * octaves.max(1) as i32;
+    check_count((2 * top as usize + 1) * hand_shifts(hands).len())?;
     let degrees: Vec<i32> = (0..=top).chain((0..top).rev()).collect();
     let mut out = Vec::new();
     for (hand, shift) in hand_shifts(hands) {
@@ -71,6 +83,9 @@ pub fn five_finger(
     if pattern.is_empty() {
         return Err("empty five-finger pattern".into());
     }
+    check_count(
+        pattern.len().saturating_mul(repeats.max(1) as usize) * hand_shifts(hands).len(),
+    )?;
     let mut out = Vec::new();
     for (hand, shift) in hand_shifts(hands) {
         let mut i = 0;
@@ -113,6 +128,9 @@ pub fn chords(
     let (pc, octave) = split_note(key)?;
     let base = (octave.unwrap_or(4) + 1) * 12 + pc as i32;
     let len = value_beats(&value.to_string())?;
+    check_count(
+        progression.len().saturating_mul(3 * repeats.max(1) as usize) * hand_shifts(hand).len(),
+    )?;
     let mut out = Vec::new();
     for (h, shift) in hand_shifts(hand) {
         // A left-hand-only lesson sits an octave low too (Both already does).
@@ -146,6 +164,7 @@ pub fn rhythm(pitch: &str, pattern: &str, repeats: u8, hand: Hand) -> Result<Vec
     if tokens.is_empty() {
         return Err("empty rhythm pattern".into());
     }
+    check_count(tokens.len().saturating_mul(repeats.max(1) as usize))?;
     let one = tokens.join(" ");
     let all = vec![one; repeats.max(1) as usize].join(" ");
     parse_notation(&all, hand, VELOCITY)
@@ -229,6 +248,17 @@ pub fn lesson_notes_with(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn oversized_lessons_are_refused_before_generating() {
+        let big = vec![1u8; 20_000];
+        assert!(five_finger("C4", &big, Hands::Both, 8, 255).is_err());
+        let prog = vec!["I".to_string(); 5_000];
+        assert!(chords("C", &prog, Hands::Both, 4, 255).is_err());
+        assert!(rhythm("C4", &"4 ".repeat(20_000), 255, Hand::Right).is_err());
+        assert!(scale("C3", 255, Hands::Both, 8).is_err());
+        assert!(five_finger("C4", &[1, 2, 3], Hands::Both, 8, 4).is_ok());
+    }
+
     use super::*;
 
     fn pitches(n: &[LessonNote]) -> Vec<u8> {

@@ -15,6 +15,7 @@ pub struct Limits {
     pub uploads_per_key_per_day: u32,
     pub requests_per_key_per_min: u32,
     pub accounts_per_ip_per_day: u32,
+    pub reports_per_key_per_day: u32,
     /// Copyright takedowns of one uploader that block further uploads.
     pub copyright_strikes_to_block: u32,
 }
@@ -30,6 +31,7 @@ impl Default for Limits {
             uploads_per_key_per_day: 20,
             requests_per_key_per_min: 60,
             accounts_per_ip_per_day: 5,
+            reports_per_key_per_day: 20,
             copyright_strikes_to_block: 3,
         }
     }

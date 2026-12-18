@@ -84,7 +84,7 @@ fn worker_downloads_song_and_course_with_its_songs() {
     assert!(matches!(got.as_slice(), [Response::Downloaded { .. }]), "download failed");
     assert!(!st.busy());
     assert!(base.path().join("community/songs").join(format!("{}.mid", song.id)).is_file());
-    assert!(base.path().join("courses/alice__c1.ron").is_file());
+    assert!(base.path().join("courses/alice@c1.ron").is_file());
     let c = rusqlite::Connection::open(&db).unwrap();
     assert_eq!(super::local::version_of(&c, ItemKind::Course, "alice/c1"), Some(1));
     assert!(super::local::version_of(&c, ItemKind::Song, &song.id).is_some());
