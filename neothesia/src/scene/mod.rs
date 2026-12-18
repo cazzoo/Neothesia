@@ -3,6 +3,7 @@ pub mod community;
 pub mod courses;
 pub mod library;
 pub mod mic_calibration_scene;
+pub mod play_hud;
 pub mod ply_fonts;
 pub mod ply_scene;
 pub mod ply_settings;
