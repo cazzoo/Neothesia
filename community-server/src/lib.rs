@@ -1,5 +1,6 @@
 //! Community library server: accounts, signed requests, songs and courses.
 
+pub mod admin;
 pub mod auth;
 pub mod config;
 pub mod db;
