@@ -116,6 +116,22 @@ pub fn drag_loop_handle(
     }
 }
 
+/// Where ←/→ go: `bars` bar lines from the bar that contains `now`, clamped to the song
+/// (past the last bar is the end). Without bar data a bar counts as two seconds.
+pub fn seek_target(measures: &[Duration], now: f32, bars: i32, song_len: f32) -> f32 {
+    let song_len = song_len.max(0.0);
+    if measures.is_empty() {
+        return (now + bars as f32 * 2.0).clamp(0.0, song_len);
+    }
+    let i = measures.partition_point(|m| secs(m) <= now).saturating_sub(1) as i32;
+    let target = i + bars;
+    if target < 0 {
+        0.0
+    } else {
+        measures.get(target as usize).map_or(song_len, secs).min(song_len)
+    }
+}
+
 /// The 3-2-1 shown during the lead-in (`playback_time` runs from `-lead_in` to 0).
 pub fn countdown_digit(playback_time: f32, lead_in: f32) -> Option<u8> {
     if playback_time >= 0.0 || lead_in <= 0.0 {
@@ -167,8 +183,9 @@ impl HudFade {
 }
 
 /// What is on screen on top of the song.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Modal {
+    #[default]
     None,
     Pause,
     Volume,
@@ -431,5 +448,18 @@ mod tests {
         assert!(m(&t) <= 100.0, "{t}");
         assert_eq!(truncate_to_width("Short", 100.0, m), "Short");
         assert_eq!(truncate_to_width("Anything", 5.0, m), "");
+    }
+
+    #[test]
+    fn seek_target_moves_by_bars_and_clamps() {
+        let m = bars(11, 2.0); // bar lines at 0, 2, ... 20
+        assert_eq!(seek_target(&m, 5.0, 1, 40.0), 6.0);
+        assert_eq!(seek_target(&m, 5.0, -1, 40.0), 2.0);
+        assert_eq!(seek_target(&m, 1.0, -1, 40.0), 0.0, "before the first bar");
+        assert_eq!(seek_target(&m, -2.0, -1, 40.0), 0.0, "during the lead-in");
+        assert_eq!(seek_target(&m, 19.0, 5, 25.0), 25.0, "past the last bar is the end");
+        assert_eq!(seek_target(&[], 10.0, 1, 100.0), 12.0);
+        assert_eq!(seek_target(&[], 1.0, -1, 100.0), 0.0);
+        assert_eq!(seek_target(&[], 99.0, 1, 100.0), 100.0);
     }
 }

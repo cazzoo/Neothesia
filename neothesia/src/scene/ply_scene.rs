@@ -15,6 +15,8 @@ use crate::{
 use std::time::Duration;
 
 use crate::render::ply::PianoKeyboardRenderer;
+use crate::scene::play_hud::logic::{self, Modal};
+use crate::scene::play_hud::{Hud, HudAction, HudView};
 use crate::ui::components::{Header, NavItem};
 use crate::virtual_resolution::{vh, vmouse, vw};
 use crate::gfx::prelude::*;
@@ -145,6 +147,14 @@ pub struct PlyPlayingScene {
     activity: crate::progress::events::ActivityTracker,
     /// The run was already reported to progression (it played to its end).
     run_reported: bool,
+
+    /// The play controls (shortcuts now; drawn controls in later tasks).
+    hud: Hud,
+    /// What is on screen over the song: the pause card or a popover.
+    modal: Modal,
+    /// Whether the song was paused before a popover opened, to restore on close.
+    paused_before_modal: bool,
+    muted: bool,
 }
 
 /// Lesson rung state: which hand is scored and the presses recorded so far.
@@ -182,7 +192,7 @@ impl PlyPlayingScene {
         song.config.wait_mode = playback.wait_mode;
 
         // Initialize gain from config
-        let runtime_gain = config.playback_gain();
+        let runtime_gain = logic::step_gain(config.playback_gain(), 0);
 
         Self {
             song,
@@ -191,7 +201,7 @@ impl PlyPlayingScene {
             mouse_was_pressed: false,
             waterfall: None,
             playback_time: -lead_in,
-            speed_multiplier: playback.speed,
+            speed_multiplier: logic::clamp_speed(playback.speed),
             runtime_gain,
             looper_active: false,
             looper_start: 0.0,
@@ -215,6 +225,10 @@ impl PlyPlayingScene {
             run_disturbed: false,
             activity: Default::default(),
             run_reported: false,
+            hud: Hud::new(),
+            modal: Modal::None,
+            paused_before_modal: false,
+            muted: false,
         }
     }
 
@@ -223,7 +237,7 @@ impl PlyPlayingScene {
     pub fn new_lesson(song: Song, play: crate::scene::courses::LessonPlay) -> Self {
         let session = crate::common::SessionConfig::default();
         let mut scene = Self::new(song, &session);
-        scene.speed_multiplier = play.speed;
+        scene.speed_multiplier = logic::clamp_speed(play.speed);
         scene.wait_mode = play.learn_mode;
         scene.song.config.wait_mode = play.learn_mode;
         let scored: u32 = scene
@@ -328,6 +342,167 @@ impl PlyPlayingScene {
             waterfall.set_dimmed_tracks(Some(dimmed));
         }
         self.waterfall = Some(waterfall);
+    }
+
+    /// What the HUD needs to know this frame.
+    fn hud_view(&self) -> HudView<'_> {
+        let mut waiting: Vec<u8> = self.waiting_for_notes.iter().copied().collect();
+        waiting.sort_unstable();
+        HudView {
+            paused: self.paused,
+            playback_time: self.playback_time,
+            song_length: self.song_length,
+            lead_in: self.lead_in,
+            speed: self.speed_multiplier,
+            gain: self.runtime_gain,
+            muted: self.muted,
+            wait_mode: self.wait_mode,
+            looper: self.looper_active.then_some((self.looper_start, self.looper_end)),
+            locked: self.lesson.is_some(),
+            title: crate::scoring::run_summary::song_title(&self.song.file.name),
+            subtitle: self
+                .lesson
+                .as_ref()
+                .map_or("MIDI Performance", |l| l.play.label.as_str()),
+            score: self.live_score.score(),
+            streak: self.live_score.streak().current(),
+            accuracy: self.live_score.accuracy() as f32,
+            measures: &self.song.file.measures,
+            waiting_notes: waiting,
+            modal: self.modal,
+        }
+    }
+
+    /// NoteOff for every note the game is playing (never the keys the player holds).
+    fn release_notes(
+        active: &mut std::collections::HashSet<u8>,
+        keyboard: &mut PianoKeyboardRenderer,
+        ctx: &mut Context,
+    ) {
+        use midi_file::midly::{num::u7, MidiMessage};
+        for note in logic::release_game_notes(active) {
+            keyboard.handle_note_event(note, 0);
+            ctx.output_manager.connection().midi_event(
+                0u8.into(),
+                MidiMessage::NoteOff { key: u7::new(note), vel: u7::new(0) },
+            );
+        }
+    }
+
+    /// The volume that is actually sent: zero while muted.
+    fn apply_gain(&self, ctx: &mut Context) {
+        let gain = if self.muted { 0.0 } else { self.runtime_gain };
+        ctx.output_manager.connection().set_gain(gain);
+    }
+
+    /// Begin the run again: same speed and mode, fresh score, back to the lead-in.
+    fn restart(&mut self, ctx: &mut Context) {
+        // What was played so far still counts for progression.
+        self.report_early_exit(ctx);
+        Self::release_notes(&mut self.active_waterfall_notes, &mut self.piano_keyboard, ctx);
+        self.playback_time = -self.lead_in;
+        self.paused = false;
+        self.modal = Modal::None;
+        self.looper_active = false;
+        self.live_score = LiveScoreTracker::new().with_total_notes(self.live_score.total_song_notes());
+        self.presses.clear();
+        if let Some(l) = &mut self.lesson {
+            l.hits.clear();
+        }
+        self.run_disturbed = false;
+        self.run_reported = false;
+        self.activity = Default::default();
+        self.last_timing_quality = None;
+        self.waiting_for_notes.clear();
+        self.lumi_flashes.clear();
+        self.effects = EffectsManager::new();
+    }
+
+    /// Carry out what the player asked for. Returns an event when the scene is left.
+    fn apply_action(&mut self, ctx: &mut Context, action: HudAction) -> Option<NeothesiaEvent> {
+        let locked = self.lesson.is_some();
+        match action {
+            HudAction::TogglePause => self.paused = !self.paused,
+            HudAction::Resume => {
+                self.modal = Modal::None;
+                self.paused = false;
+            }
+            HudAction::Restart => self.restart(ctx),
+            HudAction::Leave => {
+                self.paused = true;
+                return Some(if locked { self.lesson_exit() } else { NeothesiaEvent::Back });
+            }
+            HudAction::SpeedSteps(n) if !locked => {
+                self.run_disturbed = true;
+                self.speed_multiplier = logic::step_speed(self.speed_multiplier, n);
+            }
+            HudAction::SetGain(g) => {
+                self.runtime_gain = logic::step_gain(g, 0);
+                self.muted = false;
+                self.apply_gain(ctx);
+            }
+            HudAction::ToggleMute => {
+                self.muted = !self.muted;
+                self.apply_gain(ctx);
+            }
+            HudAction::ToggleWait if !locked => {
+                self.run_disturbed = true;
+                self.wait_mode = !self.wait_mode;
+                self.song.config.wait_mode = self.wait_mode;
+                if !self.wait_mode {
+                    self.waiting_for_notes.clear();
+                }
+            }
+            HudAction::ToggleLoop if !locked => {
+                self.run_disturbed = true;
+                self.looper_active = !self.looper_active;
+                if self.looper_active {
+                    let (start, end) =
+                        logic::default_loop(&self.song.file.measures, self.playback_time, self.song_length);
+                    self.looper_start = start;
+                    self.looper_end = end;
+                }
+            }
+            HudAction::SetLoop(start, end) if !locked => {
+                self.run_disturbed = true;
+                self.looper_start = start;
+                self.looper_end = end;
+            }
+            HudAction::Seek(t) if !locked => {
+                self.run_disturbed = true;
+                self.playback_time = t.clamp(0.0, self.song_length);
+                if let Some(waterfall) = &mut self.waterfall {
+                    waterfall.update(self.playback_time);
+                }
+                Self::release_notes(&mut self.active_waterfall_notes, &mut self.piano_keyboard, ctx);
+            }
+            HudAction::SetModal(next) => match (self.modal, next) {
+                (Modal::None, Modal::None) => {}
+                (Modal::None, opened) => {
+                    self.paused_before_modal = self.paused;
+                    self.paused = true;
+                    self.modal = opened;
+                }
+                (_, Modal::None) => {
+                    self.paused = self.paused_before_modal;
+                    self.modal = Modal::None;
+                }
+                (_, other) => self.modal = other,
+            },
+            HudAction::AllSettings if !locked => {
+                self.paused = true;
+                ctx.resume_playback_time = Some(self.playback_time);
+                // Persist scene-local speed so new_resumed restores it (wait mode
+                // travels in the song config clone below).
+                ctx.session.speed = self.speed_multiplier;
+                self.song.config.wait_mode = self.wait_mode;
+                ctx.resume_song = Some(self.song.clone());
+                return Some(NeothesiaEvent::ShowSettings);
+            }
+            // Locked in a lesson rung: speed, Wait, Loop, seeking and the Settings link.
+            _ => {}
+        }
+        None
     }
 
     fn percentage(&self) -> f32 {
@@ -1128,13 +1303,13 @@ impl PlyPlayingScene {
 
         if !locked && mx >= cx && mx <= cx + btn_h && my >= btn_y && my <= btn_y + btn_h {
             self.run_disturbed = true;
-            self.speed_multiplier = (self.speed_multiplier - 0.1).max(0.0);
+            self.speed_multiplier = logic::step_speed(self.speed_multiplier, -2);
             return None;
         }
 
         if !locked && mx >= cx + 62.0 && mx <= cx + 62.0 + btn_h && my >= btn_y && my <= btn_y + btn_h {
             self.run_disturbed = true;
-            self.speed_multiplier = (self.speed_multiplier + 0.1).max(0.0);
+            self.speed_multiplier = logic::step_speed(self.speed_multiplier, 2);
             return None;
         }
 
@@ -1585,11 +1760,11 @@ impl PlyPlayingScene {
 
         if mx >= speed_x + 50.0 && mx <= speed_x + 85.0 && my >= 3.0 && my <= 27.0 {
             self.run_disturbed = true;
-            self.speed_multiplier = (self.speed_multiplier - 0.1).max(0.0);
+            self.speed_multiplier = logic::step_speed(self.speed_multiplier, -2);
         }
         if mx >= speed_x + 135.0 && mx <= speed_x + 170.0 && my >= 3.0 && my <= 27.0 {
             self.run_disturbed = true;
-            self.speed_multiplier = (self.speed_multiplier + 0.1).max(0.0);
+            self.speed_multiplier = logic::step_speed(self.speed_multiplier, 2);
         }
 
         // ── Gain controls ──
@@ -1717,27 +1892,15 @@ impl PlyPlayingScene {
             self.initialize_waterfall(ctx);
         }
 
-        // ── Keyboard shortcuts ──
-        if is_key_pressed(KeyCode::Escape) {
-            if self.lesson.is_some() {
-                return Some(self.lesson_exit());
-            }
-            self.paused = true;
-            return Some(NeothesiaEvent::Back);
-        }
-        if is_key_pressed(KeyCode::Space) {
-            self.paused = !self.paused;
-        }
-
-        // Arrow keys: speed adjustment
+        // ── Keyboard shortcuts and HUD actions ──
         let rung_locked = self.lesson.is_some();
-        if !rung_locked && is_key_pressed(KeyCode::Up) {
-            self.run_disturbed = true;
-            self.speed_multiplier = (self.speed_multiplier + 0.1).max(0.0);
-        }
-        if !rung_locked && is_key_pressed(KeyCode::Down) {
-            self.run_disturbed = true;
-            self.speed_multiplier = (self.speed_multiplier - 0.1).max(0.0);
+        let mut hud = std::mem::take(&mut self.hud);
+        let actions = hud.update(dt, &self.hud_view());
+        self.hud = hud;
+        for action in actions {
+            if let Some(event) = self.apply_action(ctx, action) {
+                return Some(event);
+            }
         }
 
         // ── Close button click handling ──
@@ -1862,6 +2025,9 @@ impl PlyPlayingScene {
                 for note in upcoming_notes {
                     self.piano_keyboard.highlight_key(note, true);
                 }
+            } else {
+                // Paused or seeking: the notes the game was playing must not ring on.
+                Self::release_notes(&mut self.active_waterfall_notes, &mut self.piano_keyboard, ctx);
             }
         }
 
@@ -2081,6 +2247,8 @@ impl PlyScene for PlyPlayingScene {
         self.render_song_info(mx, my, mouse_down);
         self.render_vertical_timeline(mx, my, mouse_down);
         self.render_close_button(mx, my, mouse_down);
+        let view = self.hud_view();
+        self.hud.render(&view);
     }
 }
 
