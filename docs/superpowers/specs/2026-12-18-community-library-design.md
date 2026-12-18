@@ -141,6 +141,26 @@ re-exports it so existing imports keep working. MIDI validation on the server us
 - Nicknames are compared case-insensitively and stored lower-cased in ids and paths.
 - Requests with no body (DELETE, signed GET) sign the SHA-256 of the empty string.
 
+## Copyright and takedowns (user decision)
+
+- **Share requires a checkbox**: "I have the right to share this" (unchecked by default; Share
+  stays disabled until ticked). The server refuses uploads without `rights_confirmed: true` and
+  stores the confirmation time with the item.
+- **Takedown keeps the record.** Admin `community-server admin takedown <kind> <id> --reason
+  copyright|offensive|other [--note ..]`: the item disappears from lists and downloads and its
+  file is deleted from disk, but the item row stays (id/hash, title, uploader, upload and rights
+  times, takedown reason, note, date). `admin hide/unhide` stays for reversible hiding.
+- **Struck files cannot come back.** Uploading a song whose sha256 matches a taken-down song is
+  refused with "This song was removed after a report and can't be shared again". A course is
+  refused if it references a struck song. Same check for an identical course file (sha256 of the
+  RON as uploaded).
+- **Repeat uploaders** (my call, mirrors common legal practice): a key with 3 copyright takedowns
+  is blocked from uploading automatically; admin can lift it (`admin unban`).
+- **Contact for rights holders**: server config `takedown_contact` (text the operator chooses,
+  e.g. an address); the game shows it at the bottom of the Community page with "Report a rights
+  problem". Empty = not shown.
+- `admin reports` lists open reports; `admin takedown` closes the reports for that item.
+
 ## Edge cases the builder must handle
 
 - Server down / slow: 10 s timeout, page stays usable, retry button.
